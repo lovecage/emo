@@ -1,6 +1,6 @@
 # emo
 
-**Status (2026-12-14):** phases 1 to 4 built (the window, temp folders, kill-on-close jobs, the private repo, opening files, playback, Speed and Reverb, links from yt-dlp's sites, Spotify, Apple Music and Deezer); phase 5 next.
+**Status (2026-12-14):** phases 1 to 5 built (the window, temp folders, kill-on-close jobs, the private repo, opening files, playback, Speed and Reverb, links from yt-dlp's sites, Spotify, Apple Music and Deezer, MP3 and WAV export); phase 6 next.
 
 emo is a Windows desktop app that slows down or speeds up a song and adds reverb. The song comes from a local file or a link, and anyone can download emo from the repo's GitHub Releases.
 
@@ -42,7 +42,7 @@ emo is a Windows desktop app that slows down or speeds up a song and adds reverb
 
 ## Open
 
-- Me: phases 5 and 6.
+- Me: phase 6.
 - Owner: ALAC and AIFF files don't load (WebView2 can't decode them). Supporting them would need a decoder in emo; left out unless the owner wants it.
 - Owner: QuickJS made opening a YouTube link take 12.5 s against Node's 3.5 s (`docs/links.md`, *Helpers*). Keep QuickJS (1.9 MB), or switch to Deno (a 44 MB zip), for users without Node or Deno.
 - Owner: SoundCloud is untested, because a firewall rule on the development PC blocks its API (`docs/links.md`, *Measured*).

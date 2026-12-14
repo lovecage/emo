@@ -125,7 +125,8 @@ button {
   color: var(--error);
 }
 
-.status.error .bar {
+.status.error .bar,
+.status.done .bar {
   display: none;
 }
 

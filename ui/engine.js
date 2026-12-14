@@ -18,6 +18,9 @@ const REVERB_BRIGHT = 8000; // Hz of extra treble at the tail's start
 const REVERB_DARKEN = 0.8; // seconds for that extra treble to fall by 1/e
 const REVERB_SEED = 0x656d6f;
 const MIX_SMOOTHING = 0.015; // seconds; stops zipper noise while the slider moves
+const EXPORT_PEAK = 0.95; // an export louder than this is turned down to it, so it never clips
+const EXPORT_SILENCE = 1e-4; // the reverb tail is cut where it falls below this (-80 dB)
+const RENDER_STEPS = 20; // progress updates during an export's render
 
 /** @param {number} seed */
 function random(seed) {
@@ -174,6 +177,48 @@ export class Player {
     this.startedAt = this.ctx.currentTime;
     this.speed = speed;
     if (this.source) this.source.playbackRate.value = speed;
+  }
+
+  /**
+   * Renders the whole song through the same chain at the current speed and reverb, plus
+   * the reverb's tail. Turned down only if it would clip; the silent end of the tail is cut.
+   * @param {(fraction: number) => void} [onProgress]
+   */
+  async render(onProgress = () => {}) {
+    const buffer = this.buffer;
+    if (!buffer) throw new Error('No song is loaded.');
+    const sampleRate = this.ctx.sampleRate;
+    const songFrames = Math.ceil((buffer.duration / this.speed) * sampleRate);
+    const tailFrames = this.reverb > 0 ? Math.ceil(REVERB_LENGTH * sampleRate) : 0;
+    const ctx = new OfflineAudioContext({ numberOfChannels: 2, length: songFrames + tailFrames, sampleRate });
+    const source = new AudioBufferSourceNode(ctx, { buffer, playbackRate: this.speed });
+    source.connect(chain(ctx, this.reverb).input);
+    source.start();
+    // The render pauses at RENDER_STEPS points to report progress, then carries on.
+    const seconds = ctx.length / sampleRate;
+    for (let step = 1; step < RENDER_STEPS && seconds > 1; step++) {
+      ctx.suspend((seconds * step) / RENDER_STEPS).then(() => {
+        onProgress(step / RENDER_STEPS);
+        ctx.resume();
+      });
+    }
+    const rendered = await ctx.startRendering();
+    const channels = [rendered.getChannelData(0), rendered.getChannelData(1)];
+
+    let peak = 0;
+    let frames = songFrames;
+    for (const data of channels) {
+      for (let i = 0; i < data.length; i++) {
+        const level = Math.abs(data[i]);
+        if (level > peak) peak = level;
+        if (level > EXPORT_SILENCE && i >= frames) frames = i + 1;
+      }
+    }
+    if (peak > EXPORT_PEAK) {
+      const gain = EXPORT_PEAK / peak;
+      for (const data of channels) for (let i = 0; i < frames; i++) data[i] *= gain;
+    }
+    return { channels, frames, sampleRate };
   }
 
   /** @param {number} amount 0 to 1 */

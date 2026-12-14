@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod export;
 mod link;
 mod temp;
 mod tools;
@@ -15,7 +16,13 @@ fn main() {
             std::thread::spawn(tools::update_at_startup);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![link::fetch_link, link::take_audio, link::cancel_fetch])
+        .invoke_handler(tauri::generate_handler![
+            link::fetch_link,
+            link::take_audio,
+            link::cancel_fetch,
+            export::pick_save_path,
+            export::export_audio
+        ])
         .build(tauri::generate_context!())
         .expect("emo failed to start")
         .run(|_, event| {

@@ -13,12 +13,13 @@ let seeking = false;
 
 /**
  * @param {string} text
- * @param {{ progress?: number | null, cancel?: boolean, error?: boolean }} [options]
+ * @param {{ progress?: number | null, cancel?: boolean, error?: boolean, done?: boolean }} [options]
  */
-function showStatus(text, { progress = null, cancel = false, error = false } = {}) {
+function showStatus(text, { progress = null, cancel = false, error = false, done = false } = {}) {
   $('status').hidden = false;
   $('status').classList.toggle('error', error);
-  $('status').classList.toggle('busy', !error && progress === null);
+  $('status').classList.toggle('done', done);
+  $('status').classList.toggle('busy', !error && !done && progress === null);
   $('status-text').textContent = text;
   $('status-bar').style.width = progress === null ? '' : `${Math.round(progress * 100)}%`;
   $('cancel').hidden = !cancel;
@@ -225,3 +226,56 @@ $('reverb').addEventListener('dblclick', () => {
 });
 applySpeed();
 applyReverb();
+
+// Export -----------------------------------------------------------------------
+
+/** "Song (slowed + reverb)", "Song (sped up)", or just "Song". */
+function exportName() {
+  const speedWord = player.speed < 1 ? 'slowed' : player.speed > 1 ? 'sped up' : '';
+  const words = [speedWord, player.reverb > 0 ? 'reverb' : ''].filter(Boolean).join(' + ');
+  return words ? `${song.title} (${words})` : song.title;
+}
+
+/**
+ * The body `export_audio` reads: [u32 header length][header JSON, padded with spaces to a
+ * multiple of 4][f32 samples, stereo interleaved].
+ * @param {object} header
+ * @param {Float32Array[]} channels
+ * @param {number} frames
+ */
+function exportBody(header, [left, right], frames) {
+  const json = new TextEncoder().encode(JSON.stringify(header));
+  const jsonLength = Math.ceil(json.length / 4) * 4;
+  const bytes = new Uint8Array(4 + jsonLength + frames * 2 * 4);
+  new DataView(bytes.buffer).setUint32(0, jsonLength, true);
+  bytes.fill(32, 4, 4 + jsonLength);
+  bytes.set(json, 4);
+  const samples = new Float32Array(bytes.buffer, 4 + jsonLength, frames * 2);
+  for (let i = 0; i < frames; i++) {
+    samples[2 * i] = left[i];
+    samples[2 * i + 1] = right[i];
+  }
+  return bytes;
+}
+
+async function exportSong() {
+  const format = $('format').value;
+  const name = exportName();
+  const path = await invoke('pick_save_path', { name, format });
+  if (!path) return;
+  $('export').disabled = true;
+  showStatus('Rendering…', { progress: 0 });
+  try {
+    const { channels, frames, sampleRate } = await player.render((progress) => showStatus('Rendering…', { progress }));
+    showStatus('Saving…');
+    const header = { path, format, sampleRate, title: name, artist: song.artist };
+    await invoke('export_audio', exportBody(header, channels, frames));
+    showStatus(`Saved ${path.split('\\').pop()}`, { done: true });
+  } catch (error) {
+    showError(`Couldn't export: ${error}`);
+  } finally {
+    $('export').disabled = false;
+  }
+}
+
+$('export').addEventListener('click', exportSong);
