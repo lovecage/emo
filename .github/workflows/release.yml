@@ -1,0 +1,30 @@
+name: Release
+
+# Pushing a tag like v0.1.0 builds the installer and the plain emo.exe on Windows and
+# attaches both to a draft release, which is published by hand after a check.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: npm ci
+      - run: cargo test --manifest-path src-tauri/Cargo.toml
+      - uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: emo ${{ github.ref_name }}
+          releaseBody: |
+            Download the `-setup.exe` to install emo, or `emo.exe` to run it without installing.
+
+            Windows may say "Windows protected your PC", because emo isn't code-signed. Click **More info**, then **Run anyway**.
+          releaseDraft: true
+          uploadPlainBinary: true

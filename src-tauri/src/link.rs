@@ -70,12 +70,18 @@ pub struct Fetches {
 #[tauri::command(async)]
 pub fn fetch_link(fetches: State<'_, Fetches>, url: String, on_event: Channel<Event>) -> Result<Song, String> {
     let job = Job::new().map_err(|e| format!("Couldn't start: {e}"))?;
-    let fetch = Arc::new(Fetch { job, cancelled: AtomicBool::new(false) });
+    let fetch = Arc::new(Fetch {
+        job,
+        cancelled: AtomicBool::new(false),
+    });
     if let Some(older) = fetches.current.lock().unwrap().replace(fetch.clone()) {
         older.cancel();
     }
     let mut status = |text: &str, progress: Option<f64>| {
-        let _ = on_event.send(Event::Status { text: text.into(), progress });
+        let _ = on_event.send(Event::Status {
+            text: text.into(),
+            progress,
+        });
     };
     let result = fetch_audio(&fetch, url.trim(), &mut status);
     let mut current = fetches.current.lock().unwrap();
@@ -93,7 +99,13 @@ pub fn fetch_link(fetches: State<'_, Fetches>, url: String, on_event: Channel<Ev
 
 #[tauri::command]
 pub fn take_audio(fetches: State<'_, Fetches>) -> Result<Response, String> {
-    fetches.audio.lock().unwrap().take().map(Response::new).ok_or_else(|| "No audio is waiting.".into())
+    fetches
+        .audio
+        .lock()
+        .unwrap()
+        .take()
+        .map(Response::new)
+        .ok_or_else(|| "No audio is waiting.".into())
 }
 
 #[tauri::command]
@@ -120,14 +132,22 @@ fn fetch_audio(fetch: &Fetch, url: &str, status: &mut dyn FnMut(&str, Option<f64
     result
 }
 
-fn attempt(fetch: &Fetch, url: &str, dir: &Path, status: &mut dyn FnMut(&str, Option<f64>)) -> Result<(Vec<u8>, Song), String> {
+fn attempt(
+    fetch: &Fetch,
+    url: &str,
+    dir: &Path,
+    status: &mut dyn FnMut(&str, Option<f64>),
+) -> Result<(Vec<u8>, Song), String> {
     let _yt_dlp = tools::in_use();
     let locked = match Locked::of(url) {
         Some(service) => Some(locked_track(fetch, service, url, status)?),
         None => None,
     };
     let target = match &locked {
-        Some(track) => format!("https://music.youtube.com/watch?v={}", match_on_youtube_music(fetch, dir, track, status)?),
+        Some(track) => format!(
+            "https://music.youtube.com/watch?v={}",
+            match_on_youtube_music(fetch, dir, track, status)?
+        ),
         None => url.to_string(),
     };
     let info = download(fetch, dir, &target, status)?;
@@ -189,8 +209,13 @@ fn download_progress(fields: &str) -> Option<f64> {
 fn song_from(info: &Value) -> Song {
     let text = |key: &str| info[key].as_str().filter(|s| !s.is_empty()).map(str::to_string);
     Song {
-        title: text("track").or_else(|| text("title")).unwrap_or_else(|| "Untitled".into()),
-        artist: ["artist", "creator", "uploader", "channel"].iter().find_map(|key| text(key)).unwrap_or_default(),
+        title: text("track")
+            .or_else(|| text("title"))
+            .unwrap_or_else(|| "Untitled".into()),
+        artist: ["artist", "creator", "uploader", "channel"]
+            .iter()
+            .find_map(|key| text(key))
+            .unwrap_or_default(),
         note: String::new(),
     }
 }
@@ -203,7 +228,10 @@ fn run_yt_dlp(fetch: &Fetch, dir: &Path, args: &[&str], mut on_line: impl FnMut(
     }
     let mut command = tools::yt_dlp(dir);
     command.args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = fetch.job.spawn(&mut command).map_err(|e| format!("Couldn't start yt-dlp: {e}"))?;
+    let mut child = fetch
+        .job
+        .spawn(&mut command)
+        .map_err(|e| format!("Couldn't start yt-dlp: {e}"))?;
     let mut stderr = child.stderr.take().expect("stderr is piped");
     let errors = thread::spawn(move || {
         let mut text = Vec::new();
@@ -240,7 +268,12 @@ fn explain(stderr: &str) -> String {
     if reason.starts_with("Unsupported URL") {
         return "emo can't download from this site.".into();
     }
-    let offline = ["Failed to establish a new connection", "getaddrinfo failed", "timed out", "Connection reset"];
+    let offline = [
+        "Failed to establish a new connection",
+        "getaddrinfo failed",
+        "timed out",
+        "Connection reset",
+    ];
     if offline.iter().any(|sign| reason.contains(sign)) {
         return "Couldn't reach the site. Check your internet connection.".into();
     }
@@ -288,7 +321,12 @@ fn host(url: &str) -> &str {
     rest.split(['/', '?', '#']).next().unwrap_or("")
 }
 
-fn locked_track(fetch: &Fetch, service: Locked, url: &str, status: &mut dyn FnMut(&str, Option<f64>)) -> Result<Track, String> {
+fn locked_track(
+    fetch: &Fetch,
+    service: Locked,
+    url: &str,
+    status: &mut dyn FnMut(&str, Option<f64>),
+) -> Result<Track, String> {
     match service {
         Locked::Spotify => {
             status("Reading the Spotify link…", None);
@@ -322,7 +360,10 @@ fn track_from_spotify_page(page: &str) -> Result<Track, String> {
         None => return Err("Couldn't read this Spotify link. Paste the song's YouTube link instead.".into()),
     }
     Ok(Track {
-        title: meta.get("og:title").cloned().ok_or("Couldn't find the song's name on Spotify.")?,
+        title: meta
+            .get("og:title")
+            .cloned()
+            .ok_or("Couldn't find the song's name on Spotify.")?,
         artist: meta.get("music:musician_description").cloned().unwrap_or_default(),
         seconds: meta.get("music:duration").and_then(|d| d.parse().ok()),
     })
@@ -332,8 +373,16 @@ fn track_from_spotify_page(page: &str) -> Result<Track, String> {
 fn apple_song_id(url: &str) -> Option<String> {
     let (path, query) = url.split_once('?').unwrap_or((url, ""));
     let digits = |s: &str| (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.to_string());
-    let from_query = query.split(['&', '#']).find_map(|pair| pair.strip_prefix("i=")).and_then(digits);
-    let from_path = || path.contains("/song/").then(|| path.trim_end_matches('/').rsplit('/').next()).flatten().and_then(digits);
+    let from_query = query
+        .split(['&', '#'])
+        .find_map(|pair| pair.strip_prefix("i="))
+        .and_then(digits);
+    let from_path = || {
+        path.contains("/song/")
+            .then(|| path.trim_end_matches('/').rsplit('/').next())
+            .flatten()
+            .and_then(digits)
+    };
     from_query.or_else(from_path)
 }
 
@@ -356,7 +405,10 @@ fn deezer_track_id(url: &str) -> Option<String> {
     let path = url.split(['?', '#']).next().unwrap_or(url);
     let mut parts = path.split('/');
     parts.find(|part| *part == "track")?;
-    parts.next().filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())).map(str::to_string)
+    parts
+        .next()
+        .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+        .map(str::to_string)
 }
 
 /// Deezer's public API: `type` "track", `title`, `artist.name`, `duration`.
@@ -381,7 +433,16 @@ fn curl(fetch: &Fetch, url: &str, extra: &[&str]) -> Result<String, String> {
         .job
         .spawn(
             Command::new("curl.exe")
-                .args(["--silent", "--show-error", "--location", "--fail", "--max-time", "20", "--user-agent", BROWSER])
+                .args([
+                    "--silent",
+                    "--show-error",
+                    "--location",
+                    "--fail",
+                    "--max-time",
+                    "20",
+                    "--user-agent",
+                    BROWSER,
+                ])
                 .args(extra)
                 .arg(url)
                 .stdin(Stdio::null())
@@ -391,7 +452,10 @@ fn curl(fetch: &Fetch, url: &str, extra: &[&str]) -> Result<String, String> {
         .map_err(|e| format!("Couldn't start curl: {e}"))?;
     let output = child.wait_with_output().map_err(|e| e.to_string())?;
     if !output.status.success() {
-        return Err(format!("Couldn't open the link. {}", String::from_utf8_lossy(&output.stderr).trim()));
+        return Err(format!(
+            "Couldn't open the link. {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
@@ -399,7 +463,12 @@ fn curl(fetch: &Fetch, url: &str, extra: &[&str]) -> Result<String, String> {
 /// Searches YouTube Music's Songs section and returns the chosen video's id. The search
 /// results carry only an id and a title (yt-dlp's flat search, checked 2026-12-14), so
 /// the length is compared after the download, in `matched_song`.
-fn match_on_youtube_music(fetch: &Fetch, dir: &Path, track: &Track, status: &mut dyn FnMut(&str, Option<f64>)) -> Result<String, String> {
+fn match_on_youtube_music(
+    fetch: &Fetch,
+    dir: &Path,
+    track: &Track,
+    status: &mut dyn FnMut(&str, Option<f64>),
+) -> Result<String, String> {
     status("Finding the song on YouTube Music…", None);
     let query = format!("{} {}", track.artist, track.title);
     let search = format!("https://music.youtube.com/search?q={}#songs", encode(query.trim()));
@@ -407,10 +476,22 @@ fn match_on_youtube_music(fetch: &Fetch, dir: &Path, track: &Track, status: &mut
     run_yt_dlp(
         fetch,
         dir,
-        &["--flat-playlist", "--playlist-items", MATCH_RESULTS, "--print", "emo-result %(.{id,title})j", "--", &search],
+        &[
+            "--flat-playlist",
+            "--playlist-items",
+            MATCH_RESULTS,
+            "--print",
+            "emo-result %(.{id,title})j",
+            "--",
+            &search,
+        ],
         |line| {
-            let Some(json) = line.strip_prefix("emo-result ") else { return };
-            let Ok(entry) = serde_json::from_str::<Value>(json) else { return };
+            let Some(json) = line.strip_prefix("emo-result ") else {
+                return;
+            };
+            let Ok(entry) = serde_json::from_str::<Value>(json) else {
+                return;
+            };
             if let (Some(id), Some(title)) = (entry["id"].as_str(), entry["title"].as_str()) {
                 results.push((id.to_string(), title.to_string()));
             }
@@ -425,9 +506,18 @@ fn best_match(results: Vec<(String, String)>, title: &str) -> Option<String> {
     let wanted = words(title);
     let rank = |found: &str| {
         let found = words(found);
-        if found == wanted { 0 } else if found.contains(&wanted) { 1 } else { 2 }
+        if found == wanted {
+            0
+        } else if found.contains(&wanted) {
+            1
+        } else {
+            2
+        }
     };
-    let (_, (id, _)) = results.into_iter().enumerate().min_by_key(|(i, (_, found))| (rank(found), *i))?;
+    let (_, (id, _)) = results
+        .into_iter()
+        .enumerate()
+        .min_by_key(|(i, (_, found))| (rank(found), *i))?;
     Some(id)
 }
 
@@ -442,9 +532,21 @@ fn words(text: &str) -> String {
 
 fn matched_song(track: Track, seconds: Option<f64>) -> Song {
     let differs = matches!((seconds, track.seconds), (Some(a), Some(b)) if (a - b).abs() > MATCH_TOLERANCE);
-    let found = if differs { "YouTube Music's closest match, maybe a different version" } else { "from YouTube Music" };
-    let note = if track.artist.is_empty() { found.to_string() } else { format!("{} · {found}", track.artist) };
-    Song { title: track.title, artist: track.artist, note }
+    let found = if differs {
+        "YouTube Music's closest match, maybe a different version"
+    } else {
+        "from YouTube Music"
+    };
+    let note = if track.artist.is_empty() {
+        found.to_string()
+    } else {
+        format!("{} · {found}", track.artist)
+    };
+    Song {
+        title: track.title,
+        artist: track.artist,
+        note,
+    }
 }
 
 // Small text helpers -----------------------------------------------------------------
@@ -526,28 +628,49 @@ mod tests {
     use super::*;
 
     fn rick() -> Track {
-        Track { title: "Never Gonna Give You Up".into(), artist: "Rick Astley".into(), seconds: None }
+        Track {
+            title: "Never Gonna Give You Up".into(),
+            artist: "Rick Astley".into(),
+            seconds: None,
+        }
     }
 
     #[test]
     fn reads_a_spotify_track_page() {
         let track = track_from_spotify_page(include_str!("fixtures/spotify-track.html")).unwrap();
-        assert_eq!(track, Track { seconds: Some(214.0), ..rick() });
+        assert_eq!(
+            track,
+            Track {
+                seconds: Some(214.0),
+                ..rick()
+            }
+        );
     }
 
     #[test]
     fn refuses_albums_and_unknown_pages() {
         let album = r#"<meta property="og:type" content="music.album"/><meta property="og:title" content="x"/>"#;
         assert_eq!(track_from_spotify_page(album).unwrap_err(), ONE_SONG);
-        assert!(track_from_spotify_page("<html></html>").unwrap_err().contains("YouTube link"));
+        assert!(track_from_spotify_page("<html></html>")
+            .unwrap_err()
+            .contains("YouTube link"));
     }
 
     #[test]
     fn knows_locked_services() {
-        assert_eq!(Locked::of("https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT?si=abc"), Some(Locked::Spotify));
+        assert_eq!(
+            Locked::of("https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT?si=abc"),
+            Some(Locked::Spotify)
+        );
         assert_eq!(Locked::of("https://spotify.link/AbCdEf"), Some(Locked::Spotify));
-        assert_eq!(Locked::of("https://music.apple.com/us/album/x/1559885420?i=1559885421"), Some(Locked::AppleMusic));
-        assert_eq!(Locked::of("https://www.deezer.com/track/14408104"), Some(Locked::Deezer));
+        assert_eq!(
+            Locked::of("https://music.apple.com/us/album/x/1559885420?i=1559885421"),
+            Some(Locked::AppleMusic)
+        );
+        assert_eq!(
+            Locked::of("https://www.deezer.com/track/14408104"),
+            Some(Locked::Deezer)
+        );
         assert_eq!(Locked::of("https://link.deezer.com/s/abc"), Some(Locked::Deezer));
         assert_eq!(Locked::of("https://www.youtube.com/watch?v=x&list=spotify.com"), None);
         assert_eq!(Locked::of("https://soundcloud.com/spotify.com"), None);
@@ -556,12 +679,28 @@ mod tests {
 
     #[test]
     fn reads_apple_music_links() {
-        assert_eq!(apple_song_id("https://music.apple.com/us/album/never-gonna-give-you-up/1559885420?i=1559885421&uo=4").as_deref(), Some("1559885421"));
-        assert_eq!(apple_song_id("https://music.apple.com/us/song/never-gonna-give-you-up/1559885421").as_deref(), Some("1559885421"));
-        assert_eq!(apple_song_id("https://music.apple.com/us/album/never-gonna-give-you-up/1559885420"), None);
+        assert_eq!(
+            apple_song_id("https://music.apple.com/us/album/never-gonna-give-you-up/1559885420?i=1559885421&uo=4")
+                .as_deref(),
+            Some("1559885421")
+        );
+        assert_eq!(
+            apple_song_id("https://music.apple.com/us/song/never-gonna-give-you-up/1559885421").as_deref(),
+            Some("1559885421")
+        );
+        assert_eq!(
+            apple_song_id("https://music.apple.com/us/album/never-gonna-give-you-up/1559885420"),
+            None
+        );
         // Apple's lookup for 1559885421 on 2026-12-14, trimmed.
         let song = r#"{"resultCount":1,"results":[{"wrapperType":"track","kind":"song","trackName":"Never Gonna Give You Up","artistName":"Rick Astley","trackTimeMillis":213573}]}"#;
-        assert_eq!(track_from_itunes(song).unwrap(), Track { seconds: Some(213.573), ..rick() });
+        assert_eq!(
+            track_from_itunes(song).unwrap(),
+            Track {
+                seconds: Some(213.573),
+                ..rick()
+            }
+        );
         let album = r#"{"resultCount":1,"results":[{"wrapperType":"collection"}]}"#;
         assert!(track_from_itunes(album).is_err());
         assert!(track_from_itunes(r#"{"resultCount":0,"results":[]}"#).is_err());
@@ -569,20 +708,42 @@ mod tests {
 
     #[test]
     fn reads_deezer_links() {
-        assert_eq!(deezer_track_id("https://www.deezer.com/track/14408104").as_deref(), Some("14408104"));
-        assert_eq!(deezer_track_id("https://www.deezer.com/sv/track/14408104?utm=x").as_deref(), Some("14408104"));
+        assert_eq!(
+            deezer_track_id("https://www.deezer.com/track/14408104").as_deref(),
+            Some("14408104")
+        );
+        assert_eq!(
+            deezer_track_id("https://www.deezer.com/sv/track/14408104?utm=x").as_deref(),
+            Some("14408104")
+        );
         assert_eq!(deezer_track_id("https://www.deezer.com/sv/album/1321413"), None);
         // Deezer's API for track 14408104 on 2026-12-14, trimmed.
         let track = r#"{"id":14408104,"title":"Never Gonna Give You Up","duration":211,"artist":{"id":6160,"name":"Rick Astley"},"type":"track"}"#;
-        assert_eq!(track_from_deezer(track).unwrap(), Track { seconds: Some(211.0), ..rick() });
+        assert_eq!(
+            track_from_deezer(track).unwrap(),
+            Track {
+                seconds: Some(211.0),
+                ..rick()
+            }
+        );
         assert!(track_from_deezer(r#"{"error":{"type":"DataException","message":"no data","code":800}}"#).is_err());
     }
 
     #[test]
     fn matches_by_title() {
-        let results = |titles: &[&str]| titles.iter().enumerate().map(|(i, t)| (i.to_string(), t.to_string())).collect::<Vec<_>>();
+        let results = |titles: &[&str]| {
+            titles
+                .iter()
+                .enumerate()
+                .map(|(i, t)| (i.to_string(), t.to_string()))
+                .collect::<Vec<_>>()
+        };
         // YouTube Music's order for "Rick Astley Never Gonna Give You Up" on 2026-12-14.
-        let found = results(&["Never Gonna Give You Up", "Never Gonna Give A Fuck (Parody)", "Never Gonna Give You Up"]);
+        let found = results(&[
+            "Never Gonna Give You Up",
+            "Never Gonna Give A Fuck (Parody)",
+            "Never Gonna Give You Up",
+        ]);
         assert_eq!(best_match(found, "Never Gonna Give You Up").as_deref(), Some("0"));
         let found = results(&["Never Gonna Give A Fuck (Parody)", "Never Gonna Give You Up"]);
         assert_eq!(best_match(found, "Never Gonna Give You Up").as_deref(), Some("1"));
@@ -596,22 +757,41 @@ mod tests {
 
     #[test]
     fn notes_a_different_version() {
-        let track = || Track { title: "Song".into(), artist: "Band".into(), seconds: Some(200.0) };
+        let track = || Track {
+            title: "Song".into(),
+            artist: "Band".into(),
+            seconds: Some(200.0),
+        };
         assert_eq!(matched_song(track(), Some(203.0)).note, "Band · from YouTube Music");
         assert_eq!(matched_song(track(), None).note, "Band · from YouTube Music");
-        assert_eq!(matched_song(track(), Some(260.0)).note, "Band · YouTube Music's closest match, maybe a different version");
+        assert_eq!(
+            matched_song(track(), Some(260.0)).note,
+            "Band · YouTube Music's closest match, maybe a different version"
+        );
     }
 
     #[test]
     fn explains_yt_dlp_errors() {
         let private = "WARNING: x\nERROR: [youtube] dQw4w9WgXcQ: Video unavailable. This video is private\n";
-        assert_eq!(explain(private), "Couldn't get this link: Video unavailable. This video is private");
-        assert_eq!(explain("ERROR: Unsupported URL: https://example.com/"), "emo can't download from this site.");
+        assert_eq!(
+            explain(private),
+            "Couldn't get this link: Video unavailable. This video is private"
+        );
+        assert_eq!(
+            explain("ERROR: Unsupported URL: https://example.com/"),
+            "emo can't download from this site."
+        );
         assert_eq!(explain(""), "yt-dlp stopped without saying why.");
         let missing = "ERROR: [generic] song: Unable to download webpage: HTTP Error 404: Not Found (caused by <HTTPError 404: Not Found>)";
-        assert_eq!(explain(missing), "Couldn't get this link: Unable to download webpage: HTTP Error 404: Not Found");
+        assert_eq!(
+            explain(missing),
+            "Couldn't get this link: Unable to download webpage: HTTP Error 404: Not Found"
+        );
         let offline = "ERROR: [soundcloud] x: Unable to download JSON metadata: HTTPSConnection(host='api-v2.soundcloud.com', port=443): Failed to establish a new connection: [WinError 10013] An attempt (caused by TransportError(\"x\"))";
-        assert_eq!(explain(offline), "Couldn't reach the site. Check your internet connection.");
+        assert_eq!(
+            explain(offline),
+            "Couldn't reach the site. Check your internet connection."
+        );
     }
 
     #[test]
@@ -624,16 +804,36 @@ mod tests {
 
     #[test]
     fn names_songs_from_yt_dlp_info() {
-        let info: Value = serde_json::from_str(r#"{"title":"Song (Official Video)","uploader":"BandVEVO","track":null}"#).unwrap();
-        assert_eq!(song_from(&info), Song { title: "Song (Official Video)".into(), artist: "BandVEVO".into(), note: String::new() });
-        let info: Value = serde_json::from_str(r#"{"title":"Band - Song","track":"Song","artist":"Band","uploader":"Band - Topic"}"#).unwrap();
-        assert_eq!(song_from(&info), Song { title: "Song".into(), artist: "Band".into(), note: String::new() });
+        let info: Value =
+            serde_json::from_str(r#"{"title":"Song (Official Video)","uploader":"BandVEVO","track":null}"#).unwrap();
+        assert_eq!(
+            song_from(&info),
+            Song {
+                title: "Song (Official Video)".into(),
+                artist: "BandVEVO".into(),
+                note: String::new()
+            }
+        );
+        let info: Value =
+            serde_json::from_str(r#"{"title":"Band - Song","track":"Song","artist":"Band","uploader":"Band - Topic"}"#)
+                .unwrap();
+        assert_eq!(
+            song_from(&info),
+            Song {
+                title: "Song".into(),
+                artist: "Band".into(),
+                note: String::new()
+            }
+        );
     }
 
     #[test]
     fn decodes_text() {
         assert_eq!(encode("Rick Astley Never Gonna"), "Rick+Astley+Never+Gonna");
         assert_eq!(encode("AC/DC é"), "AC%2FDC+%C3%A9");
-        assert_eq!(unescape("Don&#x27;t &amp; Won&#39;t &lt;3 &bogus; & done"), "Don't & Won't <3 &bogus; & done");
+        assert_eq!(
+            unescape("Don&#x27;t &amp; Won&#39;t &lt;3 &bogus; & done"),
+            "Don't & Won't <3 &bogus; & done"
+        );
     }
 }

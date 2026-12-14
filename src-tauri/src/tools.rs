@@ -12,8 +12,7 @@ use std::time::{Duration, SystemTime};
 use crate::temp::{self, Job};
 
 const YT_DLP_URL: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe";
-const QJS_URL: &str =
-    "https://github.com/quickjs-ng/quickjs/releases/download/v0.18.0/qjs-windows-x86_64.exe";
+const QJS_URL: &str = "https://github.com/quickjs-ng/quickjs/releases/download/v0.18.0/qjs-windows-x86_64.exe";
 /// How old yt-dlp's last update check may get before startup checks again. YouTube
 /// changes break old yt-dlp versions every few weeks.
 const UPDATE_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -76,7 +75,10 @@ pub fn ensure(job: &Job, status: &mut dyn FnMut(&str, Option<f64>)) -> Result<()
     }
     if !bin("qjs.exe").exists() {
         download(job, QJS_URL, &bin("qjs.exe"), &mut |progress| {
-            status("Getting QuickJS, which yt-dlp needs for YouTube (only the first time)…", progress)
+            status(
+                "Getting QuickJS, which yt-dlp needs for YouTube (only the first time)…",
+                progress,
+            )
         })?;
     }
     Ok(())
@@ -90,7 +92,14 @@ fn download(job: &Job, url: &str, to: &Path, progress: &mut dyn FnMut(Option<f64
     let mut child = job
         .spawn(
             Command::new("curl.exe")
-                .args(["--location", "--fail", "--progress-bar", "--max-time", "900", "--output"])
+                .args([
+                    "--location",
+                    "--fail",
+                    "--progress-bar",
+                    "--max-time",
+                    "900",
+                    "--output",
+                ])
                 .arg(&part)
                 .arg(url)
                 .stdin(Stdio::null())
@@ -117,15 +126,24 @@ fn download(job: &Job, url: &str, to: &Path, progress: &mut dyn FnMut(Option<f64
     let ok = child.wait().is_ok_and(|status| status.success());
     if !ok {
         let _ = fs::remove_file(&part);
-        let reason = text.lines().rev().find(|line| line.starts_with("curl:")).unwrap_or("").trim();
-        return Err(format!("Couldn't download {url}. Check your internet connection. {reason}"));
+        let reason = text
+            .lines()
+            .rev()
+            .find(|line| line.starts_with("curl:"))
+            .unwrap_or("")
+            .trim();
+        return Err(format!(
+            "Couldn't download {url}. Check your internet connection. {reason}"
+        ));
     }
     fs::rename(&part, to).map_err(|e| format!("Couldn't save {}: {e}", to.display()))
 }
 
 fn last_percent(text: &str) -> Option<f64> {
     let end = text.rfind('%')?;
-    let start = text[..end].rfind(|c: char| !(c.is_ascii_digit() || c == '.')).map_or(0, |i| i + 1);
+    let start = text[..end]
+        .rfind(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .map_or(0, |i| i + 1);
     text[start..end].parse().ok()
 }
 
@@ -158,7 +176,11 @@ fn update() -> bool {
 /// Sets the stamp's modified time to now. Rewriting an empty file leaves its time
 /// unchanged on Windows, so the time is set directly.
 fn mark_checked() {
-    let stamp = fs::File::options().write(true).create(true).truncate(false).open(bin("yt-dlp.checked"));
+    let stamp = fs::File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(bin("yt-dlp.checked"));
     let _ = stamp.and_then(|file| file.set_modified(SystemTime::now()));
 }
 

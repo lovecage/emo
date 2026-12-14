@@ -16,13 +16,10 @@ use std::sync::Mutex;
 use std::time::Duration;
 use std::{fs, mem, ptr, thread};
 
-use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_ACCESS_DENIED, HANDLE, STILL_ACTIVE,
-};
+use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ACCESS_DENIED, HANDLE, STILL_ACTIVE};
 use windows_sys::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
-    SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
+    TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
 use windows_sys::Win32::System::Threading::{
     GetExitCodeProcess, OpenProcess, CREATE_NO_WINDOW, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -50,9 +47,7 @@ pub fn new_dir() -> io::Result<PathBuf> {
 pub fn remove(dir: &Path) {
     for _ in 0..10 {
         match fs::remove_dir_all(dir) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => {
-                thread::sleep(Duration::from_millis(200))
-            }
+            Err(e) if e.kind() != io::ErrorKind::NotFound => thread::sleep(Duration::from_millis(200)),
             _ => return,
         }
     }
@@ -136,8 +131,7 @@ impl Job {
     /// own that early.
     pub fn spawn(&self, command: &mut Command) -> io::Result<Child> {
         let mut child = command.creation_flags(CREATE_NO_WINDOW).spawn()?;
-        let assigned =
-            unsafe { AssignProcessToJobObject(self.0 as HANDLE, child.as_raw_handle() as HANDLE) };
+        let assigned = unsafe { AssignProcessToJobObject(self.0 as HANDLE, child.as_raw_handle() as HANDLE) };
         if assigned == 0 {
             let error = io::Error::last_os_error();
             let _ = child.kill();
@@ -201,10 +195,17 @@ mod tests {
         let job = Job::new().unwrap();
         // cmd starts ping as its own child, which holds out.txt open for about 30 s.
         let mut child = job
-            .spawn(Command::new("cmd").args(["/c", "ping -n 30 127.0.0.1 > out.txt"]).current_dir(&dir))
+            .spawn(
+                Command::new("cmd")
+                    .args(["/c", "ping -n 30 127.0.0.1 > out.txt"])
+                    .current_dir(&dir),
+            )
             .unwrap();
         thread::sleep(Duration::from_millis(500));
-        assert!(fs::remove_dir_all(&dir).is_err(), "out.txt should be held while ping runs");
+        assert!(
+            fs::remove_dir_all(&dir).is_err(),
+            "out.txt should be held while ping runs"
+        );
         let start = Instant::now();
         job.kill();
         child.wait().unwrap();

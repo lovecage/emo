@@ -17,7 +17,11 @@ const MP3_CHUNK: usize = 1152 * 64;
 /// Shows the save dialog with a suggested file name; `None` when the user cancels.
 #[tauri::command(async)]
 pub fn pick_save_path(window: tauri::WebviewWindow, name: String, format: String) -> Option<String> {
-    let (label, extension) = if format == "wav" { ("WAV audio", "wav") } else { ("MP3 audio", "mp3") };
+    let (label, extension) = if format == "wav" {
+        ("WAV audio", "wav")
+    } else {
+        ("MP3 audio", "mp3")
+    };
     rfd::FileDialog::new()
         .set_parent(&window)
         .set_title("Export")
@@ -54,10 +58,12 @@ pub fn export_audio(request: Request<'_>) -> Result<(), String> {
         }
         out.flush().map_err(|e| e.to_string())
     });
-    written.and_then(|()| fs::rename(&part, &header.path).map_err(|e| e.to_string())).map_err(|e| {
-        let _ = fs::remove_file(&part);
-        format!("Couldn't save {}: {e}", header.path.display())
-    })
+    written
+        .and_then(|()| fs::rename(&part, &header.path).map_err(|e| e.to_string()))
+        .map_err(|e| {
+            let _ = fs::remove_file(&part);
+            format!("Couldn't save {}: {e}", header.path.display())
+        })
 }
 
 /// The header, and the samples still as little-endian bytes: they are converted a chunk
@@ -100,12 +106,16 @@ fn mp3(out: &mut impl Write, samples: &[u8], sample_rate: u32, title: &str, arti
         pcm.extend(floats(chunk));
         encoded.clear();
         encoded.reserve(max_required_buffer_size(pcm.len() / CHANNELS));
-        encoder.encode_to_vec(InterleavedPcm(&pcm), &mut encoded).map_err(|e| failed(&e))?;
+        encoder
+            .encode_to_vec(InterleavedPcm(&pcm), &mut encoded)
+            .map_err(|e| failed(&e))?;
         write(out, &encoded)?;
     }
     encoded.clear();
     encoded.reserve(max_required_buffer_size(0));
-    encoder.flush_to_vec::<FlushNoGap>(&mut encoded).map_err(|e| failed(&e))?;
+    encoder
+        .flush_to_vec::<FlushNoGap>(&mut encoded)
+        .map_err(|e| failed(&e))?;
     write(out, &encoded)
 }
 
@@ -175,14 +185,24 @@ fn wav(out: &mut impl Write, samples: &[u8], sample_rate: u32) -> Result<(), Str
 fn file_name(name: &str) -> String {
     let clean: String = name
         .chars()
-        .map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { ' ' } else { c })
+        .map(|c| {
+            if c.is_control() || r#"<>:"/\|?*"#.contains(c) {
+                ' '
+            } else {
+                c
+            }
+        })
         .collect::<String>()
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
     let short: String = clean.chars().take(150).collect();
     let short = short.trim_end_matches(['.', ' ']);
-    if short.is_empty() { "emo".into() } else { short.into() }
+    if short.is_empty() {
+        "emo".into()
+    } else {
+        short.into()
+    }
 }
 
 #[cfg(test)]
@@ -211,7 +231,10 @@ mod tests {
         assert_eq!(u32::from_le_bytes(file[40..44].try_into().unwrap()), 48000 * 2 * 2);
         assert_eq!(file.len(), 44 + 48000 * 2 * 2);
         // A sample at 0.5 lands within one step of 16384.
-        let first_peak = (0..1000).map(|i| i16::from_le_bytes(file[44 + i * 2..46 + i * 2].try_into().unwrap())).max().unwrap();
+        let first_peak = (0..1000)
+            .map(|i| i16::from_le_bytes(file[44 + i * 2..46 + i * 2].try_into().unwrap()))
+            .max()
+            .unwrap();
         assert!((16382..=16385).contains(&first_peak), "{first_peak}");
     }
 

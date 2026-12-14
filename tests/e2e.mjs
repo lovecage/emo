@@ -1,0 +1,207 @@
+// Drives a running emo window through the Chrome DevTools Protocol, which WebView2 opens
+// when emo starts with WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port.
+// Starts emo, runs one check, closes emo. No packages: Node 22+ has fetch and WebSocket.
+//
+//   node tests/e2e.mjs [--exe <emo.exe>] formats <file>...
+//   node tests/e2e.mjs [--exe <emo.exe>] play <file>
+//   node tests/e2e.mjs [--exe <emo.exe>] link <url>...
+//   node tests/e2e.mjs [--exe <emo.exe>] render <file> <speed> <reverb> [<out.mp3|out.wav>]
+//
+// The default exe is the debug build. `link` also fails if a file is left in %TEMP%\emo.
+// `render` uses a second player in the page and calls export_audio directly, skipping
+// the save dialog.
+
+import { spawn } from 'node:child_process';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
+
+const PORT = 9229;
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const args = process.argv.slice(2);
+let exe = fileURLToPath(new URL('../src-tauri/target/debug/emo.exe', import.meta.url));
+if (args[0] === '--exe') {
+  exe = args[1];
+  args.splice(0, 2);
+}
+const [scenario, ...rest] = args;
+
+async function start() {
+  const emo = spawn(exe, [], {
+    env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT}` },
+    stdio: 'ignore',
+  });
+  let page;
+  for (let i = 0; i < 100 && !page; i++) {
+    await sleep(200);
+    try {
+      const targets = await (await fetch(`http://127.0.0.1:${PORT}/json`)).json();
+      page = targets.find((t) => t.type === 'page');
+    } catch {}
+  }
+  if (!page) throw new Error('emo did not open its window');
+  const ws = new WebSocket(page.webSocketDebuggerUrl);
+  await new Promise((resolve) => (ws.onopen = resolve));
+  let id = 0;
+  const pending = new Map();
+  ws.onmessage = (message) => {
+    const data = JSON.parse(message.data);
+    pending.get(data.id)?.(data);
+    pending.delete(data.id);
+  };
+  const send = (method, params = {}) =>
+    new Promise((resolve, reject) => {
+      pending.set(++id, (data) => (data.error ? reject(new Error(`${method}: ${data.error.message}`)) : resolve(data.result)));
+      ws.send(JSON.stringify({ id, method, params }));
+    });
+  const evaluate = async (expression) => {
+    const result = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+    if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text);
+    return result.result.value;
+  };
+  while (!(await evaluate("!!document.getElementById('title')"))) await sleep(100);
+  return { send, evaluate, stop: () => (ws.close(), emo.kill()) };
+}
+
+const state = `({
+  status: document.getElementById('status').hidden ? '' : document.getElementById('status-text').textContent,
+  error: document.getElementById('status').classList.contains('error'),
+  title: document.getElementById('title').textContent,
+  subtitle: document.getElementById('subtitle').textContent,
+  time: document.getElementById('time').textContent,
+  playing: document.body.classList.contains('playing'),
+})`;
+
+async function waitFor(emo, expression, ms = 15000) {
+  for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) {
+    const value = await emo.evaluate(expression);
+    if (value) return value;
+  }
+  throw new Error(`timed out waiting for ${expression}`);
+}
+
+/** Picks a file in the Open input; resolves when its title shows or an error does. */
+async function open(emo, file) {
+  const stem = file.split(/[\\/]/).pop().replace(/\.[^.]+$/, '');
+  await emo.evaluate("document.getElementById('status').hidden = true; document.getElementById('status').className = 'status'; document.getElementById('title').textContent = ''");
+  const { result } = await emo.send('Runtime.evaluate', { expression: "document.getElementById('file')" });
+  await emo.send('DOM.setFileInputFiles', { files: [file], objectId: result.objectId });
+  return waitFor(emo, `(() => { const s = ${state}; return (s.title === ${JSON.stringify(stem)} && !s.status) || s.error ? s : null })()`);
+}
+
+async function setRange(emo, id, value, change = false) {
+  await emo.evaluate(`{ const e = document.getElementById('${id}'); e.value = ${value}; e.dispatchEvent(new Event('input')); ${change ? "e.dispatchEvent(new Event('change'));" : ''} }`);
+}
+
+function filesIn(dir) {
+  try {
+    return readdirSync(dir, { recursive: true }).filter((name) => statSync(join(dir, name)).isFile());
+  } catch {
+    return [];
+  }
+}
+
+let failed = false;
+const check = (ok, text) => {
+  console.log(ok ? '  ok  ' : '  FAIL', text);
+  if (!ok) failed = true;
+};
+
+const scenarios = {
+  async formats(emo, files) {
+    for (const file of files) {
+      const s = await open(emo, file);
+      console.log(file.split(/[\\/]/).pop().padEnd(20), s.error ? `error: ${s.status}` : `ok ${s.time}`);
+    }
+  },
+
+  async play(emo, [file]) {
+    await open(emo, file);
+    await emo.evaluate("document.getElementById('play').click()");
+    await sleep(1500);
+    const playing = await emo.evaluate(state);
+    check(playing.playing && playing.time.startsWith('0:01'), `plays: ${playing.time}`);
+    await setRange(emo, 'speed', 0.5);
+    await sleep(2000);
+    const slow = await emo.evaluate(state);
+    check(slow.time.startsWith('0:05'), `at 0.5x, 1.5 s + 2 s shows as 0:05: ${slow.time}`);
+    await setRange(emo, 'seek', 0.5, true);
+    await sleep(200);
+    console.log('  after seeking to half:', (await emo.evaluate(state)).time);
+    await emo.evaluate("document.getElementById('play').click()");
+    const paused = (await emo.evaluate(state)).time;
+    await sleep(800);
+    const later = await emo.evaluate(state);
+    check(!later.playing && later.time === paused, `pause holds: ${paused} -> ${later.time}`);
+  },
+
+  async link(emo, urls) {
+    for (const url of urls) {
+      console.log(url);
+      await emo.evaluate(`{ document.getElementById('title').textContent = ''; document.getElementById('link').value = ${JSON.stringify(url)}; document.getElementById('link-form').requestSubmit(); }`);
+      const start = Date.now();
+      let last = '';
+      for (;;) {
+        const s = await emo.evaluate(state);
+        const line = s.status || (s.title ? `loaded "${s.title}" / ${s.subtitle} ${s.time}` : '');
+        if (line !== last) console.log(`  ${((Date.now() - start) / 1000).toFixed(1)}s ${line}`);
+        last = line;
+        if (s.error || (s.title && !s.status)) break;
+        if (Date.now() - start > 300000) throw new Error('timed out');
+        await sleep(250);
+      }
+      const left = filesIn(join(tmpdir(), 'emo'));
+      check(left.length === 0, `no files left in %TEMP%\\emo (${left.length})`);
+    }
+  },
+
+  async render(emo, [file, speed, reverb, out = '']) {
+    const format = out.endsWith('.wav') ? 'wav' : 'mp3';
+    const result = await emo.evaluate(`(async () => {
+      const { Player } = await import('./engine.js');
+      const text = atob(${JSON.stringify(readFileSync(file).toString('base64'))});
+      const input = new Uint8Array(text.length);
+      for (let i = 0; i < text.length; i++) input[i] = text.charCodeAt(i);
+      const player = new Player();
+      await player.load(input.buffer);
+      player.setSpeed(${Number(speed)});
+      player.setReverb(${Number(reverb)});
+      const t0 = performance.now();
+      const r = await player.render();
+      const t1 = performance.now();
+      let sum = 0, peak = 0;
+      for (const d of r.channels) for (let i = 0; i < r.frames; i++) { sum += d[i] * d[i]; peak = Math.max(peak, Math.abs(d[i])); }
+      const info = { seconds: +(r.frames / r.sampleRate).toFixed(2), rmsDb: +(10 * Math.log10(sum / (2 * r.frames))).toFixed(1), peak: +peak.toFixed(3), renderMs: Math.round(t1 - t0) };
+      if (${JSON.stringify(out)}) {
+        const json = new TextEncoder().encode(JSON.stringify({ path: ${JSON.stringify(out)}, format: '${format}', sampleRate: r.sampleRate, title: 'emo test', artist: 'emo' }));
+        const jsonLength = Math.ceil(json.length / 4) * 4;
+        const bytes = new Uint8Array(4 + jsonLength + r.frames * 8);
+        new DataView(bytes.buffer).setUint32(0, jsonLength, true);
+        bytes.fill(32, 4, 4 + jsonLength);
+        bytes.set(json, 4);
+        const samples = new Float32Array(bytes.buffer, 4 + jsonLength, r.frames * 2);
+        for (let i = 0; i < r.frames; i++) { samples[2 * i] = r.channels[0][i]; samples[2 * i + 1] = r.channels[1][i]; }
+        const t2 = performance.now();
+        await window.__TAURI__.core.invoke('export_audio', bytes);
+        info.saveMs = Math.round(performance.now() - t2);
+      }
+      await player.ctx.close();
+      return info;
+    })()`);
+    console.log(`${file.split(/[\\/]/).pop()} at ${speed}x, reverb ${reverb}:`, JSON.stringify(result));
+  },
+};
+
+if (!scenarios[scenario]) {
+  console.log('Scenarios:', Object.keys(scenarios).join(', '));
+  process.exit(1);
+}
+const emo = await start();
+try {
+  await scenarios[scenario](emo, rest);
+} finally {
+  emo.stop();
+}
+process.exit(failed ? 1 : 0);

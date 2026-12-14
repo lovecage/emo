@@ -1,0 +1,69 @@
+# emo
+
+Slow a song down or speed it up, add reverb, and save it as an MP3 or WAV. Open a music file, or paste a link from YouTube, SoundCloud, Bandcamp, Spotify, Apple Music, Deezer and the other sites [yt-dlp](https://github.com/yt-dlp/yt-dlp) supports.
+
+For Windows 10 and 11.
+
+## Download
+
+1. Open the [latest release](../../releases/latest).
+2. Download `emo_<version>_x64-setup.exe` to install emo, or `emo.exe` to run it without installing.
+3. Windows may say "Windows protected your PC", because emo isn't code-signed. Click **More info**, then **Run anyway**.
+
+## Use
+
+- Drop a song on the window, click **open a file**, or paste a link. Ctrl+V anywhere in the window pastes a link too.
+- **Speed** slows the song down or speeds it up, and the pitch follows, like a record played slower or faster.
+- **Reverb** adds a large hall.
+- Double-click a slider to reset it. **Space** plays and pauses.
+- **Export** saves what you hear as an MP3 (320 kbps) or a WAV.
+
+emo opens MP3, WAV, FLAC, AAC (M4A), OGG and Opus files, and the audio of MP4 videos. It can't open ALAC or AIFF files.
+
+Spotify, Apple Music and Deezer don't allow downloads, so for their links emo plays the same song from YouTube Music. The line under the title says so. If the match's length differs from the original, it adds "maybe a different version". To choose the version yourself, paste its YouTube link instead.
+
+## What emo keeps on your PC
+
+- **Songs: nothing.** A link's audio is downloaded into a temporary folder (`%TEMP%\emo`), read into memory, and the folder is deleted straight away. If emo crashes, its next start deletes what was left.
+- **Helpers:** the first time you paste a link, emo downloads two programs from GitHub into `%LOCALAPPDATA%\app.emo\bin`:
+  - yt-dlp, the downloader, about 24 MB;
+  - QuickJS, 1.9 MB, which yt-dlp needs for YouTube.
+
+  emo updates yt-dlp at most once a day. If Deno or Node.js is installed, yt-dlp uses it instead of QuickJS, and YouTube links open faster.
+- **Other data:** `%LOCALAPPDATA%\app.emo` also holds yt-dlp's cache and the window's browser data.
+
+emo has no account, ads or tracking. It connects only to:
+- the sites of the links you paste;
+- GitHub, for the helpers;
+- YouTube Music, Apple's song lookup and Deezer's song lookup, to match songs from Spotify, Apple Music and Deezer.
+
+## Uninstall
+
+- **Installed:** Settings → Apps → Installed apps → emo → Uninstall. Tick "Delete the application data" to remove `%LOCALAPPDATA%\app.emo` too.
+- **Run without installing:** delete `emo.exe` and the `%LOCALAPPDATA%\app.emo` folder.
+
+## Build
+
+You need [Rust](https://rustup.rs) and [Node.js](https://nodejs.org).
+
+```
+npm ci
+npm run dev        # runs emo
+npm run build      # the installer, in src-tauri/target/release/bundle/nsis
+```
+
+Tests:
+
+```
+cd src-tauri
+cargo test
+cd ..
+node tests/e2e.mjs play <a song file>
+node tests/e2e.mjs link <a link>
+```
+
+Pushing a `v*` tag builds the installer and `emo.exe` on GitHub Actions and attaches them to a draft release. How emo works is in [docs/](docs/).
+
+## Licence
+
+emo is [MIT](LICENSE). It includes [LAME](https://lame.sourceforge.io) (LGPL-3.0) through [mp3lame-encoder](https://github.com/DoumanAsh/mp3lame-encoder), and it downloads [yt-dlp](https://github.com/yt-dlp/yt-dlp) (Unlicense) and [QuickJS-NG](https://github.com/quickjs-ng/quickjs) (MIT).

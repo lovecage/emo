@@ -1,6 +1,6 @@
 # emo
 
-**Status (2026-12-14):** phases 1 to 5 built (the window, temp folders, kill-on-close jobs, the private repo, opening files, playback, Speed and Reverb, links from yt-dlp's sites, Spotify, Apple Music and Deezer, MP3 and WAV export); phase 6 next.
+**Status (2026-12-14):** all six phases built; v0.1.0 is being built on GitHub Actions as a draft release, to be checked on the owner's PC before it is published and the repo made public.
 
 emo is a Windows desktop app that slows down or speeds up a song and adds reverb. The song comes from a local file or a link, and anyone can download emo from the repo's GitHub Releases.
 
