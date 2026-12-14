@@ -309,6 +309,7 @@ function showLiveError(text) {
 function onLiveEvent(event) {
   if (event.kind === 'jump') {
     live.clear();
+    $('live').dataset.jumps = String(Number($('live').dataset.jumps ?? 0) + 1); // counted for the end-to-end test
     return;
   }
   if (event.kind === 'joined') {

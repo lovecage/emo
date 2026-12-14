@@ -73,13 +73,14 @@ impl Spotify {
             .unwrap_or(false)
     }
 
-    /// Where Spotify is now: its last report, carried forward by the time since if it plays.
-    pub fn timeline(&self, playing: bool) -> Option<Timeline> {
+    /// Where Spotify is now: its last report, carried forward by the time it has played since
+    /// (`playing`), counted from `resumed` (`DateTime` units) if Spotify last resumed after that report.
+    pub fn timeline(&self, playing: bool, resumed: i64) -> Option<Timeline> {
         let timeline = self.0.GetTimelineProperties().ok()?;
         let reported = timeline.LastUpdatedTime().ok()?.UniversalTime;
         let mut position = seconds(timeline.Position().ok()?.Duration);
         if playing {
-            position += seconds(now_utc() - reported).max(0.0);
+            position = carried_forward(position, reported, resumed, now_utc());
         }
         Some(Timeline {
             position,
@@ -112,6 +113,12 @@ fn seconds(ticks: i64) -> f64 {
     ticks as f64 / 1e7
 }
 
+/// A position Spotify reported at `reported`, carried forward to `now`. A report made before the
+/// last resume was made while paused, so the time counts only from the resume.
+fn carried_forward(position: f64, reported: i64, resumed: i64, now: i64) -> f64 {
+    position + seconds(now - reported.max(resumed)).max(0.0)
+}
+
 /// Now, in `DateTime` units: 100 ns since 1601, UTC.
 pub fn now_utc() -> i64 {
     let time = unsafe { GetSystemTimePreciseAsFileTime() };
@@ -124,6 +131,21 @@ fn is_spotify_app(id: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_position_counts_on_from_the_later_of_its_report_and_the_resume() {
+        let second = 10_000_000;
+        // Reported while playing: 4 s on.
+        assert_eq!(
+            super::carried_forward(30.0, 100 * second, 90 * second, 104 * second),
+            34.0
+        );
+        // Reported while paused at 100 s, resumed at 106 s: only 2 s played by 108 s.
+        assert_eq!(
+            super::carried_forward(30.0, 100 * second, 106 * second, 108 * second),
+            32.0
+        );
+    }
+
     #[test]
     fn spotify_app_ids() {
         assert!(super::is_spotify_app("Spotify.exe"));

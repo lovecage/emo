@@ -186,6 +186,7 @@ const scenarios = {
       state: document.getElementById('live-state').textContent,
       behind: document.getElementById('live-behind').textContent,
       joins: JSON.parse(document.getElementById('live').dataset.joins ?? '{}'),
+      jumps: Number(document.getElementById('live').dataset.jumps ?? 0),
       error: document.getElementById('live-error').hidden ? '' : document.getElementById('live-error').textContent,
     })`;
     await setRange(emo, 'live-speed', Number(speed));
@@ -200,6 +201,8 @@ const scenarios = {
       if (s.error) break;
     }
     check(/^\d+\.\d s behind spotify$/.test(s.behind), `shows how far behind spotify: ${s.behind}`);
+    // Nobody touches Spotify during the test, so emo should never see the user jump.
+    check(s.jumps === 0, `no jumps seen: ${s.jumps}`);
     if (Number(speed) < 1) {
       // Over silence a join by timing can't be heard; anywhere else it must match on the sound.
       const { matched = 0, silent = 0, timed = 0, plain = 0 } = s.joins;

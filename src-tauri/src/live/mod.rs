@@ -266,6 +266,9 @@ struct Worker {
     song: Option<(String, String)>,
     /// Whether the last rewind went from a position Spotify reported after the pause.
     seek_fresh: bool,
+    /// When Spotify last resumed after a pause, in `DateTime` units: Spotify's position counts on
+    /// from there, not from a report it made while paused.
+    resumed_at: i64,
     sent: Option<Event>,
     last_scan: Option<Instant>,
     last_song: Option<Instant>,
@@ -295,6 +298,7 @@ impl Worker {
             timeline: None,
             song: None,
             seek_fresh: false,
+            resumed_at: 0,
             sent: None,
             last_scan: None,
             last_song: None,
@@ -468,6 +472,7 @@ impl Worker {
     /// Spotify plays again: joins its sound on to what emo holds.
     fn rejoin(&mut self) {
         let Hold::Paused { seek, .. } = self.hold else { return };
+        self.resumed_at = media::now_utc();
         let mut stream = self.stream.lock().unwrap();
         match seek {
             Seek::Done(_) => {
@@ -558,7 +563,7 @@ impl Worker {
                 by_user,
             } if observed == Playback::Paused => {
                 // Move Spotify back, from the position it reported after the pause.
-                let Some(timeline) = spotify.timeline(false) else {
+                let Some(timeline) = spotify.timeline(false, 0) else {
                     return;
                 };
                 let fresh = timeline.reported >= at;
@@ -602,7 +607,7 @@ impl Worker {
             } => {
                 // The user moving Spotify while it's paused.
                 if due(&mut self.last_timeline, TIMELINE_EVERY) {
-                    if let Some(timeline) = spotify.timeline(false) {
+                    if let Some(timeline) = spotify.timeline(false, 0) {
                         if (timeline.position - target).abs() > JUMP {
                             self.hold = Hold::Paused {
                                 since,
@@ -625,7 +630,9 @@ impl Worker {
     /// and the next began.
     fn watch_for_jumps(&mut self) {
         let Some(spotify) = &self.spotify else { return };
-        let Some(now) = spotify.timeline(true) else { return };
+        let Some(now) = spotify.timeline(true, self.resumed_at) else {
+            return;
+        };
         if let Some((before, read)) = self.timeline {
             let predicted = before.position + read.elapsed().as_secs_f64();
             let next_song = before.end - before.position < LIVE_EDGE + 1.0 && now.position < LIVE_EDGE + 1.0;
@@ -649,7 +656,9 @@ impl Worker {
                 if !self.stream.lock().unwrap().is_flowing() {
                     return;
                 }
-                let Some(timeline) = spotify.timeline(true) else { return };
+                let Some(timeline) = spotify.timeline(true, self.resumed_at) else {
+                    return;
+                };
                 let clear_of_edges = timeline.position >= LIVE_EDGE
                     && (timeline.end <= 0.0 || timeline.end - timeline.position >= LIVE_EDGE);
                 if !clear_of_edges {
@@ -689,7 +698,7 @@ impl Worker {
         if let Some(spotify) = &self.spotify {
             match self.hold {
                 Hold::Free if self.playback == Playback::Playing && lead > GIVE_BACK_FROM => {
-                    if let Some(timeline) = spotify.timeline(true) {
+                    if let Some(timeline) = spotify.timeline(true, self.resumed_at) {
                         if timeline.position >= lead {
                             spotify.seek(timeline.position - lead);
                         }
