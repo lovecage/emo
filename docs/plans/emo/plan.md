@@ -1,6 +1,6 @@
 # emo
 
-**Status (2026-12-14):** all six phases built; v0.1.0 is being built on GitHub Actions as a draft release, to be checked on the owner's PC before it is published and the repo made public.
+**Status (2026-12-14):** all six phases built. v0.1.0 was built on GitHub Actions as a draft release, installed on the owner's PC and checked end to end. Publishing it and making the repo public wait for the owner's call on rewriting the history (see *Open*).
 
 emo is a Windows desktop app that slows down or speeds up a song and adds reverb. The song comes from a local file or a link, and anyone can download emo from the repo's GitHub Releases.
 
@@ -42,7 +42,9 @@ emo is a Windows desktop app that slows down or speeds up a song and adds reverb
 
 ## Open
 
-- Me: phase 6.
+- Owner: two commits (phase 1 and phase 4) hold details of the development PC: its Windows user folder and the name of a firewall rule. The current files no longer do. Rewrite the history and force-push `main` and the `v0.1.0` tag, or make the repo public as it is.
+- Me, after that call: publish the v0.1.0 draft release and make the repo public.
+- Owner: whether GitHub Actions should cache compiled Rust packages (`Swatinem/rust-cache`, a third-party action) to make later release builds faster.
 - Owner: ALAC and AIFF files don't load (WebView2 can't decode them). Supporting them would need a decoder in emo; left out unless the owner wants it.
 - Owner: QuickJS made opening a YouTube link take 12.5 s against Node's 3.5 s (`docs/links.md`, *Helpers*). Keep QuickJS (1.9 MB), or switch to Deno (a 44 MB zip), for users without Node or Deno.
 - Owner: SoundCloud is untested, because a firewall rule on the development PC blocks its API (`docs/links.md`, *Measured*).

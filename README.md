@@ -7,7 +7,7 @@ For Windows 10 and 11.
 ## Download
 
 1. Open the [latest release](../../releases/latest).
-2. Download `emo_<version>_x64-setup.exe` to install emo, or `emo.exe` to run it without installing.
+2. Download `emo_<version>_x64-setup.exe` to install emo, or `emo_windows_x64.exe` to run it without installing.
 3. Windows may say "Windows protected your PC", because emo isn't code-signed. Click **More info**, then **Run anyway**.
 
 ## Use
@@ -40,7 +40,7 @@ emo has no account, ads or tracking. It connects only to:
 ## Uninstall
 
 - **Installed:** Settings → Apps → Installed apps → emo → Uninstall. Tick "Delete the application data" to remove `%LOCALAPPDATA%\app.emo` too.
-- **Run without installing:** delete `emo.exe` and the `%LOCALAPPDATA%\app.emo` folder.
+- **Run without installing:** delete `emo_windows_x64.exe` and the `%LOCALAPPDATA%\app.emo` folder.
 
 ## Build
 
@@ -62,7 +62,7 @@ node tests/e2e.mjs play <a song file>
 node tests/e2e.mjs link <a link>
 ```
 
-Pushing a `v*` tag builds the installer and `emo.exe` on GitHub Actions and attaches them to a draft release. How emo works is in [docs/](docs/).
+Pushing a `v*` tag builds the installer and `emo_windows_x64.exe` on GitHub Actions and attaches them to a draft release. How emo works is in [docs/](docs/).
 
 ## Licence
 
