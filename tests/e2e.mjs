@@ -132,9 +132,11 @@ const scenarios = {
     const playing = await emo.evaluate(state);
     check(playing.playing && playing.time.startsWith('0:01'), `plays: ${playing.time}`);
     await setRange(emo, 'speed', 0.5);
-    await sleep(2000);
+    // 1.5 s at 1x plus 2.4 s at 0.5x is 2.7 s of song, heard as 5.4 s: mid-second, so a
+    // small startup delay doesn't flip the rounded display.
+    await sleep(2400);
     const slow = await emo.evaluate(state);
-    check(slow.time.startsWith('0:05'), `at 0.5x, 1.5 s + 2 s shows as 0:05: ${slow.time}`);
+    check(slow.time.startsWith('0:05'), `at 0.5x, 1.5 s + 2.4 s shows as 0:05: ${slow.time}`);
     await setRange(emo, 'seek', 0.5, true);
     await sleep(200);
     console.log('  after seeking to half:', (await emo.evaluate(state)).time);
