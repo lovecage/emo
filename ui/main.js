@@ -37,6 +37,7 @@ function showError(text) {
 // Loading ----------------------------------------------------------------------
 
 /**
+ * Returns whether the song loaded.
  * @param {ArrayBuffer} bytes
  * @param {{ title: string, artist: string, note?: string }} meta
  */
@@ -46,7 +47,7 @@ async function loadSong(bytes, meta) {
     await player.load(bytes);
   } catch {
     showError("emo can't read this file. MP3, WAV, FLAC, AAC, OGG and Opus files work, and the audio of MP4 videos.");
-    return;
+    return false;
   }
   song.title = meta.title;
   song.artist = meta.artist;
@@ -56,6 +57,7 @@ async function loadSong(bytes, meta) {
   $('player').hidden = false;
   hideStatus();
   updateTransport();
+  return true;
 }
 
 /** @param {File} file */
@@ -112,7 +114,11 @@ async function loadLink(text) {
     if (request !== linkRequest) return;
     linkRequest++; // late progress messages for this fetch are ignored from here on
     const bytes = await invoke('take_audio');
-    await loadSong(bytes, song);
+    // A song from a link plays as soon as it's in (the owner's call, 2026-12-14).
+    if (await loadSong(bytes, song)) {
+      player.play();
+      tick();
+    }
   } catch (error) {
     if (request === linkRequest && error !== 'cancelled') showError(String(error));
   }

@@ -162,6 +162,12 @@ const scenarios = {
         if (Date.now() - start > 300000) throw new Error('timed out');
         await sleep(250);
       }
+      if (!(await emo.evaluate(state)).error) {
+        await sleep(1200);
+        const s = await emo.evaluate(state);
+        check(s.playing && s.time.startsWith('0:01'), `plays as soon as it loads: ${s.time}`);
+        await emo.evaluate("document.getElementById('play').click()");
+      }
       const left = filesIn(join(tmpdir(), 'emo'));
       check(left.length === 0, `no files left in %TEMP%\\emo (${left.length})`);
     }

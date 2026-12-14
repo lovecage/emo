@@ -12,7 +12,7 @@ For Windows 10 and 11.
 
 ## Use
 
-- Drop a song on the window, click **open a file**, or paste a link. Ctrl+V anywhere in the window pastes a link too.
+- Drop a song on the window, click **open a file**, or paste a link. Ctrl+V anywhere in the window pastes a link too. A song from a link starts playing as soon as it has downloaded.
 - **Speed** slows the song down or speeds it up, and the pitch follows, like a record played slower or faster.
 - **Reverb** adds a large hall.
 - Double-click a slider to reset it. **Space** plays and pauses.
