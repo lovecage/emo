@@ -51,7 +51,7 @@ async function loadSong(bytes, meta) {
   song.artist = meta.artist;
   $('title').textContent = meta.title;
   $('title').title = meta.title;
-  $('subtitle').textContent = meta.note ?? meta.artist;
+  $('subtitle').textContent = meta.note || meta.artist;
   $('player').hidden = false;
   hideStatus();
   updateTransport();
@@ -79,7 +79,59 @@ document.addEventListener('drop', (event) => {
   event.preventDefault();
   document.body.classList.remove('dragging');
   const file = event.dataTransfer?.files[0];
+  const text = event.dataTransfer?.getData('text/uri-list') || event.dataTransfer?.getData('text/plain');
   if (file) openFile(file);
+  else if (text) loadLink(text.split('\n')[0]);
+});
+
+// Links ------------------------------------------------------------------------
+
+const { invoke, Channel } = /** @type {any} */ (window).__TAURI__.core;
+/** Counts link loads, so a cancelled or replaced one is ignored when it finishes. */
+let linkRequest = 0;
+
+/** Adds https:// to a link pasted without it ("youtu.be/…"). @param {string} text */
+function asLink(text) {
+  const link = text.trim();
+  return /^[\w-]+(\.[\w-]+)+\//.test(link) ? `https://${link}` : link;
+}
+
+/** @param {string} text */
+async function loadLink(text) {
+  const url = asLink(text);
+  $('link').value = url;
+  const request = ++linkRequest;
+  const events = new Channel();
+  events.onmessage = (/** @type {{ text: string, progress: number | null }} */ event) => {
+    if (request === linkRequest) showStatus(event.text, { progress: event.progress, cancel: true });
+  };
+  showStatus('Starting…', { cancel: true });
+  try {
+    const song = await invoke('fetch_link', { url, onEvent: events });
+    if (request !== linkRequest) return;
+    linkRequest++; // late progress messages for this fetch are ignored from here on
+    const bytes = await invoke('take_audio');
+    await loadSong(bytes, song);
+  } catch (error) {
+    if (request === linkRequest && error !== 'cancelled') showError(String(error));
+  }
+}
+
+$('link-form').addEventListener('submit', (/** @type {Event} */ event) => {
+  event.preventDefault();
+  if ($('link').value.trim()) loadLink($('link').value);
+});
+
+$('cancel').addEventListener('click', () => {
+  linkRequest++;
+  invoke('cancel_fetch');
+  hideStatus();
+});
+
+document.addEventListener('paste', (event) => {
+  if (event.target === $('link')) return;
+  const text = event.clipboardData?.getData('text') ?? '';
+  if (/^\s*(https?:\/\/|[\w-]+(\.[\w-]+)+\/)\S+\s*$/.test(text)) loadLink(text);
 });
 
 // Transport --------------------------------------------------------------------

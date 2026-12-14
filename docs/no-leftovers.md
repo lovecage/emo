@@ -18,3 +18,13 @@ emo never leaves a downloaded song on disk (the owner's call, 2026-12-14: "i jus
 - At exit, `Job::kill_all()` kills every open job before emo deletes its folder, so no helper still holds a file.
 - A helper joins its job a moment after it starts. yt-dlp and curl start no child process that early.
 - emo itself is in no job, so the window's WebView2 processes are left alone.
+- yt-dlp's `TEMP` and `TMP` point at the fetch's folder (`tools::yt_dlp`). yt-dlp.exe unpacks itself (PyInstaller) into a temp folder on every run, and QuickJS gets its scripts as temp files. Both land in emo's folder, so a killed yt-dlp leaves nothing in the user's own temp folder.
+
+## Measured
+
+On 2026-12-14, emo was killed hard in the middle of a Bandcamp download:
+- yt-dlp's two processes ended with it.
+- The fetch folder held 142 files (yt-dlp's unpacked runtime and the partial download).
+- The next launch deleted them all, and `%TEMP%\emo` with them.
+
+Cancel ended both yt-dlp processes and left no files. After every finished, failed and cancelled fetch, `%TEMP%\emo` held no files.
