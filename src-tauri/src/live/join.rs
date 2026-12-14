@@ -51,8 +51,10 @@ enum State {
 pub enum Joined {
     /// On the best match, with its correlation.
     Matched(f64),
-    /// By the seek's timing: silence before the cut, or no match good enough.
-    Timed,
+    /// Silence before the cut: by the seek's timing, which can't be heard there.
+    Silent,
+    /// By the seek's timing, with no match good enough: `best` is the best correlation found.
+    Timed { best: Option<f64> },
     /// Without a seek: where Spotify's sound came back.
     Plain,
 }
@@ -187,7 +189,8 @@ impl Stream {
                 if !force && frames < cut + slack {
                     return None;
                 }
-                let found = if rms(reference) < JOIN_QUIET {
+                let quiet = rms(reference) < JOIN_QUIET;
+                let found = if quiet {
                     None
                 } else {
                     let from = cut.saturating_sub(reference.len() + slack);
@@ -196,7 +199,13 @@ impl Stream {
                 };
                 let (at, joined) = match found {
                     Some((start, score)) if score >= JOIN_MATCH => (start + reference.len(), Joined::Matched(score)),
-                    _ => (cut.min(frames), Joined::Timed),
+                    _ if quiet => (cut.min(frames), Joined::Silent),
+                    found => (
+                        cut.min(frames),
+                        Joined::Timed {
+                            best: found.map(|(_, score)| score),
+                        },
+                    ),
                 };
                 // A join forced before the replay reached the cut has nothing to crossfade into.
                 (at, joined, if at < frames { fade } else { 0 })
@@ -370,7 +379,7 @@ mod tests {
     #[test]
     fn silence_joins_by_timing() {
         let (out, joined, cut) = pause_and_rejoin(1.0, 1.0, 0.0, true);
-        assert_eq!(joined, Some(Joined::Timed));
+        assert_eq!(joined, Some(Joined::Silent));
         assert!(out.len() / 2 >= cut);
         assert!(out.iter().all(|s| s.abs() < 1e-6));
     }
@@ -391,7 +400,10 @@ mod tests {
                 })
                 .collect();
             if let Some(joined) = stream.push(&other) {
-                assert_eq!(joined, Joined::Timed);
+                assert!(
+                    matches!(joined, Joined::Timed { best: Some(score) } if score < JOIN_MATCH),
+                    "{joined:?}"
+                );
                 return;
             }
         }

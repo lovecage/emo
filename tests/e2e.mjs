@@ -185,7 +185,7 @@ const scenarios = {
       titled: document.getElementById('live-title').textContent !== '',
       state: document.getElementById('live-state').textContent,
       behind: document.getElementById('live-behind').textContent,
-      joins: document.getElementById('live').dataset.joins ?? '0/0',
+      joins: JSON.parse(document.getElementById('live').dataset.joins ?? '{}'),
       error: document.getElementById('live-error').hidden ? '' : document.getElementById('live-error').textContent,
     })`;
     await setRange(emo, 'live-speed', Number(speed));
@@ -201,8 +201,9 @@ const scenarios = {
     }
     check(/^\d+\.\d s behind spotify$/.test(s.behind), `shows how far behind spotify: ${s.behind}`);
     if (Number(speed) < 1) {
-      const [matched, all] = s.joins.split('/').map(Number);
-      check(all > 0 && matched === all, `every join matched on the sound: ${s.joins}`);
+      // Over silence a join by timing can't be heard; anywhere else it must match on the sound.
+      const { matched = 0, silent = 0, timed = 0, plain = 0 } = s.joins;
+      check(matched + silent > 0 && timed + plain === 0, `every join matched on the sound or fell in silence: ${JSON.stringify(s.joins)}`);
       check(most < 8, `stays within its lead: at most ${most.toFixed(1)} s behind`);
     }
     await emo.evaluate("document.getElementById('tab-song').click()");

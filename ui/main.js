@@ -312,9 +312,10 @@ function onLiveEvent(event) {
     return;
   }
   if (event.kind === 'joined') {
-    // Counted for the end-to-end test: joins made on the sound, and all joins.
-    const [matched, all] = ($('live').dataset.joins ?? '0/0').split('/').map(Number);
-    $('live').dataset.joins = `${matched + (event.matched ? 1 : 0)}/${all + 1}`;
+    // Counted for the end-to-end test, by how each join was made.
+    const joins = JSON.parse($('live').dataset.joins ?? '{}');
+    joins[event.how] = (joins[event.how] ?? 0) + 1;
+    $('live').dataset.joins = JSON.stringify(joins);
     return;
   }
   $('live-error').hidden = event.kind !== 'error';

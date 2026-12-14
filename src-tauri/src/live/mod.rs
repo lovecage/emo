@@ -86,9 +86,13 @@ pub enum Event {
     },
     /// The user moved Spotify elsewhere: the window drops the sound it holds.
     Jump,
-    /// A join over Spotify's pause fades: `matched` on the sound, or by timing.
+    /// A join over Spotify's pause fades, `how`: "matched" on the sound, "silent" (silence before the
+    /// cut), "timed" (no match good enough) or "plain" (no rewind). `score`: the best correlation
+    /// found. `fresh`: whether the rewind went from a position Spotify reported after the pause.
     Joined {
-        matched: bool,
+        how: &'static str,
+        score: Option<f64>,
+        fresh: bool,
     },
     Error {
         text: String,
@@ -260,6 +264,8 @@ struct Worker {
     /// Spotify's position at the last reading, and when that was.
     timeline: Option<(Timeline, Instant)>,
     song: Option<(String, String)>,
+    /// Whether the last rewind went from a position Spotify reported after the pause.
+    seek_fresh: bool,
     sent: Option<Event>,
     last_scan: Option<Instant>,
     last_song: Option<Instant>,
@@ -288,6 +294,7 @@ impl Worker {
             expect: None,
             timeline: None,
             song: None,
+            seek_fresh: false,
             sent: None,
             last_scan: None,
             last_song: None,
@@ -413,8 +420,16 @@ impl Worker {
             joined
         };
         if let Some(joined) = joined {
+            let (how, score) = match joined {
+                Joined::Matched(score) => ("matched", Some(score)),
+                Joined::Silent => ("silent", None),
+                Joined::Timed { best } => ("timed", best),
+                Joined::Plain => ("plain", None),
+            };
             self.send(Event::Joined {
-                matched: matches!(joined, Joined::Matched(_)),
+                how,
+                score,
+                fresh: self.seek_fresh,
             });
         }
     }
@@ -555,6 +570,7 @@ impl Worker {
                 } else {
                     timeline.position + (at - timeline.reported) as f64 / 1e7
                 };
+                self.seek_fresh = fresh;
                 let target = (paused_at - LIVE_REWIND).max(0.0);
                 let seek = if spotify.can_seek() && spotify.seek(target) {
                     Seek::Done(target)
