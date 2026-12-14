@@ -9,6 +9,7 @@ emo plays the sound of the Spotify desktop app with its own speed and reverb, li
 - 2026-12-14: emo takes the sound coming out of the Spotify app and changes it ("What I want is that it gets the sound coming out of the app itself and modifies it"), rather than Spotify's web player inside emo. Go on the three phases below, with emo joining Spotify's sound every few seconds.
 - 2026-12-14: two tabs, song and spotify (layout A), with "a lowercase aesthetic".
 - 2026-12-14: a song from a link plays as soon as it is in, without a click on play.
+- 2026-12-14: the spotify tab gets no volume of its own, even though Spotify's slider is heard late when slowed ("no" to emo's slider there).
 - 2026-12-14: the song tab gets a volume control ("for the Song section, shouldnt there be a volume slider?"). In the spotify tab, Spotify's own volume slider sets the loudness ("shouldnt spotify volume slider decide the strength for the spotify side of emo?"), so that tab has none.
 
 ## Design
@@ -69,7 +70,5 @@ Slowed, emo plays less song per second than Spotify produces, so its saved sound
 
 ## Open
 
-- The owner: an instant volume in the spotify tab ("it should be instant if possible", 2026-12-14). Spotify's own slider acts on the sound before emo captures it, so slowed down it's heard as late as emo's lead; Spotify exposes no way to read the slider (no accessibility tree, no live settings file, no volume in its media session), so emo can't jump ahead when it moves. emo's own slider in the tab, applied as emo plays, would be instant.
 - The owner: whether the song tab's volume sits beside the title (built that way) or in a full row under speed and reverb.
-- The owner: whether opening or dropping a file also plays at once.
 - A playtest by the owner, slowed down: a skip, a seek and a pause in Spotify's own window; a song change; Spotify's crossfade setting; Spotify Free's ads, if the owner has a free account to try; whether the joins are heard.

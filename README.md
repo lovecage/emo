@@ -15,7 +15,7 @@ For Windows 10 and 11.
 emo has two tabs.
 
 **song** plays a file or a link:
-- Drop a song on the window, click **open a file**, or paste a link. Ctrl+V anywhere in the window pastes a link too. A song from a link starts playing as soon as it has downloaded.
+- Drop a song on the window, click **open a file**, or paste a link. Ctrl+V anywhere in the window pastes a link too. The song starts playing as soon as it's in.
 - **speed** slows the song down or speeds it up, and the pitch follows, like a record played slower or faster.
 - **reverb** adds a large hall.
 - The small slider beside the title is the volume. emo remembers it, and it doesn't change an export.
@@ -42,9 +42,11 @@ Spotify, Apple Music and Deezer don't allow downloads, so for their links emo pl
   - Deno, which yt-dlp needs for YouTube, the first time you paste a YouTube, Spotify, Apple Music or Deezer link. It's a 44 MB download and 97 MB on disk. emo skips it if Node.js 22 or later, or Deno, is already installed.
 - **Other data:** `%LOCALAPPDATA%\app.emo` also holds yt-dlp's cache and the window's browser data, which keeps the volume. While the spotify tab is open it holds `spotify-level.json`, Spotify's volume-mixer level, so that emo can put it back even after a crash or a power cut; the file goes once the level is back.
 
+emo updates itself when it starts: when a newer release is out, it downloads it from GitHub, checks it, and restarts as the new version within a few seconds.
+
 emo has no account, ads or tracking. It connects only to:
 - the sites of the links you paste;
-- GitHub, for the helpers;
+- GitHub, for the helpers and for emo's own updates;
 - YouTube Music, Apple's song lookup and Deezer's song lookup, to match songs from Spotify, Apple Music and Deezer.
 
 ## Uninstall

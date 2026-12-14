@@ -290,6 +290,7 @@ const ONE_SONG: &str = "emo takes one song at a time. Paste a song link, not an 
 struct Track {
     title: String,
     artist: String,
+    album: String,
     seconds: Option<f64>,
 }
 
@@ -359,7 +360,7 @@ fn locked_track(
 }
 
 /// A Spotify track page's `og:type`, `og:title`, `music:musician_description` and
-/// `music:duration` tags.
+/// `music:duration` tags, and the album from `og:description` ("artists · album · Song · year").
 fn track_from_spotify_page(page: &str) -> Result<Track, String> {
     let meta = meta_tags(page);
     match meta.get("og:type").map(String::as_str) {
@@ -373,6 +374,11 @@ fn track_from_spotify_page(page: &str) -> Result<Track, String> {
             .cloned()
             .ok_or("couldn't find the song's name on spotify.")?,
         artist: meta.get("music:musician_description").cloned().unwrap_or_default(),
+        album: meta
+            .get("og:description")
+            .and_then(|d| d.split(" · ").nth(1))
+            .unwrap_or_default()
+            .to_string(),
         seconds: meta.get("music:duration").and_then(|d| d.parse().ok()),
     })
 }
@@ -394,7 +400,8 @@ fn apple_song_id(url: &str) -> Option<String> {
     from_query.or_else(from_path)
 }
 
-/// Apple's public lookup: `results[0]` with `kind` "song", `trackName`, `artistName`, `trackTimeMillis`.
+/// Apple's public lookup: `results[0]` with `kind` "song", `trackName`, `artistName`,
+/// `collectionName`, `trackTimeMillis`.
 fn track_from_itunes(json: &str) -> Result<Track, String> {
     let data: Value = serde_json::from_str(json).map_err(|_| "couldn't read apple music's answer.")?;
     let song = &data["results"][0];
@@ -404,6 +411,7 @@ fn track_from_itunes(json: &str) -> Result<Track, String> {
     Ok(Track {
         title: song["trackName"].as_str().unwrap_or_default().into(),
         artist: song["artistName"].as_str().unwrap_or_default().into(),
+        album: song["collectionName"].as_str().unwrap_or_default().into(),
         seconds: song["trackTimeMillis"].as_f64().map(|ms| ms / 1000.0),
     })
 }
@@ -419,7 +427,7 @@ fn deezer_track_id(url: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Deezer's public API: `type` "track", `title`, `artist.name`, `duration`.
+/// Deezer's public API: `type` "track", `title`, `artist.name`, `album.title`, `duration`.
 fn track_from_deezer(json: &str) -> Result<Track, String> {
     let data: Value = serde_json::from_str(json).map_err(|_| "couldn't read deezer's answer.")?;
     if data["type"] != "track" {
@@ -428,6 +436,7 @@ fn track_from_deezer(json: &str) -> Result<Track, String> {
     Ok(Track {
         title: data["title"].as_str().unwrap_or_default().into(),
         artist: data["artist"]["name"].as_str().unwrap_or_default().into(),
+        album: data["album"]["title"].as_str().unwrap_or_default().into(),
         seconds: data["duration"].as_f64(),
     })
 }
@@ -468,9 +477,66 @@ fn curl(fetch: &Fetch, url: &str, extra: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-/// Searches YouTube Music's Songs section and returns the chosen video's id. The search
-/// results carry only an id and a title (yt-dlp's flat search, checked 2026-12-14), so
-/// the length is compared after the download, in `matched_song`.
+// Matching on YouTube Music -------------------------------------------------------------
+// Each result is scored the way spotDL scores them (`spotdl/utils/matching.py`): the title's
+// words, the song's artists, its length and its album, with other versions ("live", "remix")
+// held back (docs/links.md, *Matching*).
+
+/// YouTube Music's own search API, the one its site uses; its Songs results carry each song's
+/// artists, album and length (ytmusicapi and spotDL use it too).
+const YTM_SEARCH: &str = "https://music.youtube.com/youtubei/v1/search?prettyPrint=false";
+/// The web client version the search asks as.
+const YTM_CLIENT_VERSION: &str = "1.20241211.01.00";
+/// The search's Songs filter.
+const YTM_SONGS: &str = "EgWKAQIIAWoKEAkQBRAKEAMQBA==";
+/// How much each part counts towards a result's score; an album match adds `ALBUM_BONUS`.
+const TITLE_WEIGHT: f64 = 0.3;
+const ARTIST_WEIGHT: f64 = 0.35;
+const LENGTH_WEIGHT: f64 = 0.35;
+const ALBUM_BONUS: f64 = 0.05;
+/// A length within this many seconds of the song's counts fully; it counts for nothing
+/// `LENGTH_SPAN` seconds further off.
+const LENGTH_SLACK: f64 = 3.0;
+const LENGTH_SPAN: f64 = 25.0;
+/// A result whose title has one of these words when the song's title doesn't is another
+/// version of it, and its score is multiplied by `OTHER_VERSION`.
+const OTHER_VERSION_WORDS: &[&str] = &[
+    "live",
+    "remix",
+    "cover",
+    "karaoke",
+    "instrumental",
+    "acoustic",
+    "sped",
+    "slowed",
+    "nightcore",
+    "reverb",
+    "8d",
+    "extended",
+    "mix",
+    "edit",
+    "version",
+    "demo",
+    "lofi",
+    "piano",
+    "orchestral",
+    "parody",
+    "reaction",
+    "lyrics",
+];
+const OTHER_VERSION: f64 = 0.5;
+
+/// A YouTube Music search result.
+#[derive(Debug, Clone, PartialEq)]
+struct Found {
+    id: String,
+    title: String,
+    artists: String,
+    album: String,
+    seconds: Option<f64>,
+}
+
+/// Searches YouTube Music's songs and returns the best match's video id.
 fn match_on_youtube_music(
     fetch: &Fetch,
     dir: &Path,
@@ -479,8 +545,111 @@ fn match_on_youtube_music(
 ) -> Result<String, String> {
     status("finding the song on youtube music…", None);
     let query = format!("{} {}", track.artist, track.title);
-    let search = format!("https://music.youtube.com/search?q={}#songs", encode(query.trim()));
-    let mut results = Vec::new();
+    let mut found = search_songs(fetch, dir, query.trim()).unwrap_or_default();
+    if found.is_empty() {
+        // YouTube changed its search API: yt-dlp's search still finds titles.
+        found = search_with_yt_dlp(fetch, dir, query.trim())?;
+    }
+    choose(track, &found)
+        .map(|best| best.id.clone())
+        .ok_or_else(|| format!("couldn't find \"{}\" on youtube music.", track.title))
+}
+
+/// YouTube Music's Songs search, through its API.
+fn search_songs(fetch: &Fetch, dir: &Path, query: &str) -> Result<Vec<Found>, String> {
+    let body = serde_json::json!({
+        "context": { "client": { "clientName": "WEB_REMIX", "clientVersion": YTM_CLIENT_VERSION, "hl": "en", "gl": "US" } },
+        "query": query,
+        "params": YTM_SONGS,
+    });
+    // The query goes through a file: a command line would lose characters outside the code page.
+    let file = dir.join("search.json");
+    fs::write(&file, body.to_string()).map_err(|e| e.to_string())?;
+    let data = format!("@{}", file.display());
+    let json = curl(
+        fetch,
+        YTM_SEARCH,
+        &[
+            "--request",
+            "POST",
+            "--header",
+            "Content-Type: application/json",
+            "--header",
+            "Origin: https://music.youtube.com",
+            "--data-binary",
+            &data,
+        ],
+    )?;
+    Ok(parse_songs(&json))
+}
+
+/// The songs in a YouTube Music search answer: each `musicResponsiveListItemRenderer`, with its
+/// title in the first column and "artists • album • length" in the second.
+fn parse_songs(json: &str) -> Vec<Found> {
+    fn collect<'a>(node: &'a Value, out: &mut Vec<&'a Value>) {
+        match node {
+            Value::Object(map) => {
+                for (key, value) in map {
+                    if key == "musicResponsiveListItemRenderer" {
+                        out.push(value);
+                    } else {
+                        collect(value, out);
+                    }
+                }
+            }
+            Value::Array(items) => items.iter().for_each(|item| collect(item, out)),
+            _ => {}
+        }
+    }
+    let text = |column: &Value| -> String {
+        column["musicResponsiveListItemFlexColumnRenderer"]["text"]["runs"]
+            .as_array()
+            .map(|runs| runs.iter().filter_map(|run| run["text"].as_str()).collect())
+            .unwrap_or_default()
+    };
+    let Ok(data) = serde_json::from_str::<Value>(json) else {
+        return Vec::new();
+    };
+    let mut items = Vec::new();
+    collect(&data, &mut items);
+    items
+        .into_iter()
+        .filter_map(|item| {
+            let id = item["playlistItemData"]["videoId"].as_str()?.to_string();
+            let columns = item["flexColumns"].as_array()?;
+            let title = text(columns.first()?);
+            let subtitle = columns.get(1).map(text).unwrap_or_default();
+            let parts: Vec<&str> = subtitle.split(" \u{2022} ").map(str::trim).collect();
+            let seconds = parts.last().and_then(|last| clock_seconds(last));
+            let (artists, album) = match parts.len() {
+                0 | 1 => (subtitle.clone(), String::new()),
+                2 => (parts[0].to_string(), String::new()),
+                _ => (parts[0].to_string(), parts[1].to_string()),
+            };
+            Some(Found {
+                id,
+                title,
+                artists,
+                album,
+                seconds,
+            })
+        })
+        .collect()
+}
+
+/// "3:22" or "1:02:03" in seconds.
+fn clock_seconds(text: &str) -> Option<f64> {
+    let mut seconds = 0.0;
+    for part in text.split(':') {
+        seconds = seconds * 60.0 + part.parse::<u32>().ok()? as f64;
+    }
+    text.contains(':').then_some(seconds)
+}
+
+/// yt-dlp's flat search of YouTube Music's Songs: ids and titles only.
+fn search_with_yt_dlp(fetch: &Fetch, dir: &Path, query: &str) -> Result<Vec<Found>, String> {
+    let search = format!("https://music.youtube.com/search?q={}#songs", encode(query));
+    let mut found = Vec::new();
     run_yt_dlp(
         fetch,
         dir,
@@ -501,32 +670,115 @@ fn match_on_youtube_music(
                 return;
             };
             if let (Some(id), Some(title)) = (entry["id"].as_str(), entry["title"].as_str()) {
-                results.push((id.to_string(), title.to_string()));
+                found.push(Found {
+                    id: id.to_string(),
+                    title: title.to_string(),
+                    artists: String::new(),
+                    album: String::new(),
+                    seconds: None,
+                });
             }
         },
     )?;
-    best_match(results, &track.title).ok_or_else(|| format!("couldn't find \"{}\" on youtube music.", track.title))
+    Ok(found)
 }
 
-/// The first result with the same title, else the first whose title contains it (a
-/// parody or a live version usually changes the title), else the first result.
-fn best_match(results: Vec<(String, String)>, title: &str) -> Option<String> {
-    let wanted = words(title);
-    let rank = |found: &str| {
-        let found = words(found);
-        if found == wanted {
-            0
-        } else if found.contains(&wanted) {
-            1
-        } else {
-            2
+/// The best-scoring result; a tie goes to YouTube Music's order.
+fn choose<'a>(track: &Track, found: &'a [Found]) -> Option<&'a Found> {
+    let mut best: Option<(&Found, f64)> = None;
+    for result in found {
+        let score = score(track, result);
+        if best.is_none_or(|(_, top)| score > top) {
+            best = Some((result, score));
         }
+    }
+    best.map(|(result, _)| result)
+}
+
+/// How well a result matches the song, from 0 to about 1.
+fn score(track: &Track, found: &Found) -> f64 {
+    let wanted = title_words(&track.title);
+    let got = title_words(&found.title);
+    let shared = wanted.iter().filter(|w| got.contains(w)).count() as f64;
+    let all = (wanted.len() + got.len()) as f64 - shared;
+    let title = if all > 0.0 { shared / all } else { 0.0 };
+
+    // The song's artists found among the result's artists, or in its title ("feat. RAYE").
+    let artists = split_artists(&track.artist);
+    let haystack = format!(" {} {} ", words(&found.artists), words(&found.title));
+    let present = artists.iter().filter(|a| haystack.contains(&format!(" {a} "))).count() as f64;
+    let artist = if artists.is_empty() {
+        0.5
+    } else {
+        present / artists.len() as f64
     };
-    let (_, (id, _)) = results
-        .into_iter()
-        .enumerate()
-        .min_by_key(|(i, (_, found))| (rank(found), *i))?;
-    Some(id)
+
+    let length = match (track.seconds, found.seconds) {
+        (Some(a), Some(b)) => (1.0 - ((a - b).abs() - LENGTH_SLACK).max(0.0) / LENGTH_SPAN).max(0.0),
+        _ => 0.5,
+    };
+    let album = !track.album.is_empty() && words(&track.album) == words(&found.album);
+    let mut score = TITLE_WEIGHT * title + ARTIST_WEIGHT * artist + LENGTH_WEIGHT * length;
+    if album {
+        score += ALBUM_BONUS;
+    }
+    let other = OTHER_VERSION_WORDS
+        .iter()
+        .any(|w| got.contains(&w.to_string()) && !wanted.contains(&w.to_string()));
+    if other {
+        score *= OTHER_VERSION;
+    }
+    score
+}
+
+/// A title's words without its featured artists: "By Your Side (feat. RAYE)" is "by your side".
+fn title_words(title: &str) -> Vec<String> {
+    let mut kept = String::new();
+    let mut depth = 0;
+    let mut group = String::new();
+    for c in title.chars() {
+        match c {
+            '(' | '[' => {
+                depth += 1;
+                group.clear();
+            }
+            ')' | ']' if depth > 0 => {
+                depth -= 1;
+                let inside = words(&group);
+                if !["feat ", "ft ", "featuring ", "with "]
+                    .iter()
+                    .any(|p| inside.starts_with(p))
+                {
+                    kept.push(' ');
+                    kept.push_str(&group);
+                }
+            }
+            _ if depth > 0 => group.push(c),
+            _ => kept.push(c),
+        }
+    }
+    let kept = words(&kept);
+    let kept = kept
+        .split(" feat ")
+        .next()
+        .unwrap_or("")
+        .split(" ft ")
+        .next()
+        .unwrap_or("");
+    kept.split(' ').filter(|w| !w.is_empty()).map(str::to_string).collect()
+}
+
+/// "Jonas Blue, RAYE" or "Jonas Blue & RAYE" as ["jonas blue", "raye"].
+fn split_artists(artists: &str) -> Vec<String> {
+    let lowered = format!(" {} ", artists.to_lowercase());
+    let mut list = vec![lowered];
+    for separator in [",", "&", " and ", " x ", " feat. ", " feat ", " ft. ", " with "] {
+        list = list
+            .iter()
+            .flat_map(|a| a.split(separator).map(str::to_string).collect::<Vec<_>>())
+            .collect();
+    }
+    list.iter().map(|a| words(a)).filter(|a| !a.is_empty()).collect()
 }
 
 /// Lowercase letters and digits, one space between words.
@@ -639,6 +891,7 @@ mod tests {
         Track {
             title: "Never Gonna Give You Up".into(),
             artist: "Rick Astley".into(),
+            album: String::new(),
             seconds: None,
         }
     }
@@ -649,6 +902,7 @@ mod tests {
         assert_eq!(
             track,
             Track {
+                album: "Whenever You Need Somebody".into(),
                 seconds: Some(214.0),
                 ..rick()
             }
@@ -748,29 +1002,94 @@ mod tests {
     }
 
     #[test]
-    fn matches_by_title() {
-        let results = |titles: &[&str]| {
-            titles
-                .iter()
-                .enumerate()
-                .map(|(i, t)| (i.to_string(), t.to_string()))
-                .collect::<Vec<_>>()
+    fn reads_youtube_music_songs() {
+        // YouTube Music's Songs search for "Jonas Blue, RAYE By Your Side" on 2026-12-14, trimmed.
+        let found = parse_songs(include_str!("fixtures/ytm-search.json"));
+        assert_eq!(found.len(), 8);
+        assert_eq!(
+            found[0],
+            Found {
+                id: "FN01xrY38Zw".into(),
+                title: "By Your Side (feat. RAYE)".into(),
+                artists: "Jonas Blue".into(),
+                album: "By Your Side".into(),
+                seconds: Some(202.0),
+            }
+        );
+        assert_eq!(clock_seconds("1:02:03"), Some(3723.0));
+        assert_eq!(clock_seconds("212M plays"), None);
+        assert!(parse_songs("not json").is_empty());
+    }
+
+    #[test]
+    fn matches_on_artists_and_length_not_only_the_title() {
+        // The owner's test case (2026-12-14): emo 0.2.1 picked another artist's "By Your Side", 4:30.
+        let track = Track {
+            title: "By Your Side".into(),
+            artist: "Jonas Blue, RAYE".into(),
+            album: "Blue".into(),
+            seconds: Some(201.0),
         };
-        // YouTube Music's order for "Rick Astley Never Gonna Give You Up" on 2026-12-14.
-        let found = results(&[
-            "Never Gonna Give You Up",
-            "Never Gonna Give A Fuck (Parody)",
-            "Never Gonna Give You Up",
-        ]);
-        assert_eq!(best_match(found, "Never Gonna Give You Up").as_deref(), Some("0"));
-        let found = results(&["Never Gonna Give A Fuck (Parody)", "Never Gonna Give You Up"]);
-        assert_eq!(best_match(found, "Never Gonna Give You Up").as_deref(), Some("1"));
-        let found = results(&["Song (Live)", "Song - Remastered 2011"]);
-        assert_eq!(best_match(found, "Song").as_deref(), Some("0"));
-        let found = results(&["Something else", "Other"]);
-        assert_eq!(best_match(found, "Song").as_deref(), Some("0"));
-        assert_eq!(best_match(vec![], "Song"), None);
+        let found = parse_songs(include_str!("fixtures/ytm-search.json"));
+        assert_eq!(choose(&track, &found).map(|f| f.id.as_str()), Some("FN01xrY38Zw"));
+    }
+
+    #[test]
+    fn holds_back_other_versions() {
+        let result = |id: &str, title: &str, seconds: f64| Found {
+            id: id.into(),
+            title: title.into(),
+            artists: "Rick Astley".into(),
+            album: String::new(),
+            seconds: Some(seconds),
+        };
+        let track = Track {
+            seconds: Some(213.0),
+            ..rick()
+        };
+        let found = [
+            result("live", "Never Gonna Give You Up (Live)", 214.0),
+            result("remix", "Never Gonna Give You Up (Remix)", 213.0),
+            result("song", "Never Gonna Give You Up", 213.0),
+        ];
+        assert_eq!(choose(&track, &found).map(|f| f.id.as_str()), Some("song"));
+        // A live song stays itself.
+        let live = Track {
+            title: "Never Gonna Give You Up (Live)".into(),
+            ..track
+        };
+        assert_eq!(choose(&live, &found).map(|f| f.id.as_str()), Some("live"));
+    }
+
+    #[test]
+    fn titles_and_artists_are_compared_as_words() {
+        assert_eq!(title_words("By Your Side (feat. RAYE)"), ["by", "your", "side"]);
+        assert_eq!(title_words("Song (Live) [with Band]"), ["song", "live"]);
+        assert_eq!(title_words("Song feat. Someone"), ["song"]);
+        assert_eq!(split_artists("Jonas Blue, RAYE"), ["jonas blue", "raye"]);
+        assert_eq!(
+            split_artists("Jonas Blue & Louisa Johnson"),
+            ["jonas blue", "louisa johnson"]
+        );
         assert_eq!(words("Don't Stop Me Now - 2011 Mix"), "don t stop me now 2011 mix");
+    }
+
+    #[test]
+    fn without_lengths_or_artists_the_title_decides() {
+        // yt-dlp's search fallback finds titles only.
+        let titled = |id: &str, title: &str| Found {
+            id: id.into(),
+            title: title.into(),
+            artists: String::new(),
+            album: String::new(),
+            seconds: None,
+        };
+        let found = [
+            titled("parody", "Never Gonna Give A Fuck (Parody)"),
+            titled("song", "Never Gonna Give You Up"),
+        ];
+        assert_eq!(choose(&rick(), &found).map(|f| f.id.as_str()), Some("song"));
+        assert_eq!(choose(&rick(), &[]), None);
     }
 
     #[test]
@@ -778,6 +1097,7 @@ mod tests {
         let track = || Track {
             title: "Song".into(),
             artist: "Band".into(),
+            album: String::new(),
             seconds: Some(200.0),
         };
         assert_eq!(matched_song(track(), Some(203.0)).note, "Band · from youtube music");

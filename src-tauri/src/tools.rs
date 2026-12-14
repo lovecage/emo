@@ -166,7 +166,7 @@ fn unzip_deno(job: &Job, zip: &Path) -> Result<(), String> {
 
 /// Downloads `url` with Windows' curl into `to`, through a `.part` file so a broken
 /// download never takes the program's place.
-fn download(job: &Job, url: &str, to: &Path, progress: &mut dyn FnMut(Option<f64>)) -> Result<(), String> {
+pub fn download(job: &Job, url: &str, to: &Path, progress: &mut dyn FnMut(Option<f64>)) -> Result<(), String> {
     let part = part_of(to);
     progress(Some(0.0));
     let mut child = job
@@ -213,7 +213,7 @@ fn download(job: &Job, url: &str, to: &Path, progress: &mut dyn FnMut(Option<f64
             .unwrap_or("")
             .trim();
         return Err(format!(
-            "Couldn't download {url}. Check your internet connection. {reason}"
+            "couldn't download {url}. check your internet connection. {reason}"
         ));
     }
     fs::rename(&part, to).map_err(|e| format!("couldn't save {}: {e}", to.display()))

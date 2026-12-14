@@ -129,10 +129,9 @@ const scenarios = {
 
   async play(emo, [file]) {
     await open(emo, file);
-    await emo.evaluate("document.getElementById('play').click()");
     await sleep(1500);
     const playing = await emo.evaluate(state);
-    check(playing.playing && playing.time.startsWith('0:01'), `plays: ${playing.time}`);
+    check(playing.playing && playing.time.startsWith('0:01'), `plays as soon as it opens: ${playing.time}`);
     await setRange(emo, 'speed', 0.5);
     // 1.5 s at 1x plus 2.4 s at 0.5x is 2.7 s of song, heard as 5.4 s: mid-second, so a
     // small startup delay doesn't flip the rounded display.

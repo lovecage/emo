@@ -36,6 +36,13 @@ function showError(text) {
   showStatus(text, { error: true });
 }
 
+// emo updates itself on launch (src-tauri/src/update.rs); the status line shows the download.
+/** @typedef {{ text: string, progress: number | null, error: boolean }} UpdateStatus */
+/** @type {any} */ (window).__TAURI__.event.listen('update', (/** @type {{ payload: UpdateStatus }} */ { payload }) => {
+  if (payload.error) showError(payload.text);
+  else showStatus(payload.text, { progress: payload.progress });
+});
+
 // Tabs -------------------------------------------------------------------------
 
 /** @type {'song' | 'spotify'} */
@@ -93,10 +100,16 @@ async function loadSong(bytes, meta) {
   return true;
 }
 
+/** A loaded song plays at once, from a file or a link (the owner's calls, 2026-12-14). */
+function playNow() {
+  player.play();
+  tick();
+}
+
 /** @param {File} file */
 async function openFile(file) {
   showTab('song');
-  loadSong(await file.arrayBuffer(), { title: file.name.replace(/\.[^.]+$/, ''), artist: '' });
+  if (await loadSong(await file.arrayBuffer(), { title: file.name.replace(/\.[^.]+$/, ''), artist: '' })) playNow();
 }
 
 $('file').addEventListener('change', () => {
@@ -149,11 +162,7 @@ async function loadLink(text) {
     if (request !== linkRequest) return;
     linkRequest++; // late progress messages for this fetch are ignored from here on
     const bytes = await invoke('take_audio');
-    // A song from a link plays as soon as it's in (the owner's call, 2026-12-14).
-    if (await loadSong(bytes, song)) {
-      player.play();
-      tick();
-    }
+    if (await loadSong(bytes, song)) playNow();
   } catch (error) {
     if (request === linkRequest && error !== 'cancelled') showError(String(error));
   }

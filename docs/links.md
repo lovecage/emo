@@ -23,19 +23,23 @@ A link without `http://` or `https://` is refused. The window adds `https://` to
 
 ## Locked services
 
-Spotify, Apple Music and Deezer don't allow their audio to be downloaded, so emo reads each song's title, artist and length:
-- **Spotify:** the track page's `og:type` (must be `music.song`), `og:title`, `music:musician_description` and `music:duration` tags. Fixture: `src-tauri/src/fixtures/spotify-track.html`.
+Spotify, Apple Music and Deezer don't allow their audio to be downloaded, so emo reads each song's title, artists, album and length:
+- **Spotify:** the track page's `og:type` (must be `music.song`), `og:title`, `music:musician_description` and `music:duration` tags, and the album from `og:description` ("artists · album · Song · year"). Fixture: `src-tauri/src/fixtures/spotify-track.html`.
 - **Apple Music:** `https://itunes.apple.com/lookup?id=<song>`. The song id is the `i=` parameter of an album link, or the last part of a `/song/` link.
 - **Deezer:** `https://api.deezer.com/track/<id>`. Share links are followed to the track page first.
 
-Album, playlist and artist links are refused: emo takes one song at a time. emo then searches YouTube Music's Songs section (`music.youtube.com/search?q=<artist> <title>#songs`), the first `MATCH_RESULTS` results.
+Album, playlist and artist links are refused: emo takes one song at a time. emo then finds the song on YouTube Music.
 
-The search results carry only an id and a title (checked 2026-12-14), so `best_match` ranks by title:
-1. the same words;
-2. a title that contains the song's title;
-3. the first result.
+## Matching
 
-For "Rick Astley Never Gonna Give You Up", the second result was a parody. After the download, a length more than `MATCH_TOLERANCE` away from the service's adds "maybe a different version" to the line under the title.
+emo matches the way spotDL does (`spotdl/utils/matching.py`; the owner's call, 2026-12-14):
+1. **Search:** YouTube Music's own search API, the one its site uses (`YTM_SEARCH`, the web client at `YTM_CLIENT_VERSION`, the Songs filter `YTM_SONGS`), with "<artists> <title>". It's a POST through curl, its body in a file in the fetch's temp folder so titles outside the code page survive. Each result carries its title, and "artists • album • length" (`parse_songs`; fixture `src-tauri/src/fixtures/ytm-search.json`).
+2. **Score:** each result gets `TITLE_WEIGHT` × the share of title words in common (without "feat." parts), `ARTIST_WEIGHT` × the share of the song's artists found in the result's artists or title, and `LENGTH_WEIGHT` × how close its length is (full within `LENGTH_SLACK`, nothing `LENGTH_SPAN` beyond it), plus `ALBUM_BONUS` for the same album. A title with a word from `OTHER_VERSION_WORDS` ("live", "remix", "cover"…) that the song's title doesn't have is multiplied by `OTHER_VERSION`.
+3. **Choose:** the best score; a tie goes to YouTube Music's order.
+
+When the search API answers nothing useful (YouTube changed it), emo falls back to yt-dlp's flat search of `music.youtube.com/search?q=…#songs`, which gives ids and titles only, and the same scoring, where the title decides.
+
+The owner's test case (2026-12-14): Spotify's "By Your Side" by Jonas Blue and RAYE, 3:21. emo 0.2.1, ranking by title alone, picked another artist's "By Your Side" at 4:30; with artists and lengths it picks Jonas Blue's at 3:22, the first result. After the download, a length more than `MATCH_TOLERANCE` away from the service's still adds "maybe a different version" to the line under the title.
 
 ## Helpers
 

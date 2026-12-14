@@ -5,6 +5,7 @@ mod link;
 mod live;
 mod temp;
 mod tools;
+mod update;
 
 use tauri::Manager;
 
@@ -27,6 +28,10 @@ fn main() {
             live::restore_left_over(&app_data);
             tools::init(app_data);
             std::thread::spawn(tools::update_at_startup);
+            std::thread::spawn({
+                let app = app.handle().clone();
+                move || update::at_launch(app)
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
