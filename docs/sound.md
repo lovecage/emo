@@ -4,13 +4,14 @@ All sound work happens in the window, in `ui/engine.js`, with Web Audio's built-
 
 ## The chain
 
-`AudioBufferSourceNode` → `input` → `dry` → out, and `input` → `ConvolverNode` → `wet` → out.
+`AudioBufferSourceNode` → `volume` → `input` → `dry` → out, and `input` → `ConvolverNode` → `wet` → out. The spotify tab's worklet feeds `input` directly (`docs/live.md`).
 
 - **Speed** is the source's `playbackRate`, so pitch follows speed: the "slowed" and "nightcore" sound. The owner chose this over a pitch-keeping switch (2026-12-14). Its range is `SPEED_MIN` to `SPEED_MAX`.
 - Chromium plays a `playbackRate` other than 1 with linear interpolation (`ProcessInterpolatedPath` in Blink's `audio_buffer_source_handler.cc`). That slightly dulls the top octave and leaves faint aliasing when sped up. The owner accepted that over an own resampler (2026-12-14).
 - **Reverb** is an equal-power mix: `dry = cos(amount·π/2)`, `wet = sin(amount·π/2)`. Live changes glide over `MIX_SMOOTHING`, so a moving slider makes no zipper noise.
 - The convolver is connected only while the reverb is above 0, so it costs no CPU when off.
 - Reverb comes after the speed change, so the hall's tail is never slowed down.
+- **Volume** is the song tab's own `GainNode`, heard as the square of the slider's value, which is closer to how loudness feels. It is for listening only: `render()` builds its own chain without it, so an export is the same at any volume. The window remembers it between launches in its local storage. The spotify tab has no volume of its own: Spotify's own slider sets it (the owner's call, 2026-12-14).
 
 ## The hall
 

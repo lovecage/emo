@@ -1,0 +1,135 @@
+//! Spotify's Windows media session: what it plays, where it is, and play, pause and seek. It's the
+//! session behind a keyboard's media keys, so it works without Spotify's own API.
+
+use windows::Media::Control::{
+    GlobalSystemMediaTransportControlsSession as MediaSession,
+    GlobalSystemMediaTransportControlsSessionManager as Manager,
+    GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status,
+};
+use windows::Win32::System::SystemInformation::GetSystemTimePreciseAsFileTime;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Playback {
+    Playing,
+    Paused,
+    /// Stopped, changing, or no answer.
+    Other,
+}
+
+/// Where Spotify is in its song, in seconds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Timeline {
+    pub position: f64,
+    pub end: f64,
+    /// When Spotify last reported its position, in `DateTime` units.
+    pub reported: i64,
+}
+
+/// Finds Spotify's media session. The manager is kept, since asking Windows for it takes a while.
+#[derive(Default)]
+pub struct Media {
+    manager: Option<Manager>,
+}
+
+impl Media {
+    pub fn spotify(&mut self) -> Option<Spotify> {
+        if self.manager.is_none() {
+            self.manager = Manager::RequestAsync().ok()?.join().ok();
+        }
+        let sessions = self.manager.as_ref()?.GetSessions().ok()?;
+        (0..sessions.Size().ok()?)
+            .filter_map(|i| sessions.GetAt(i).ok())
+            .find(|s| s.SourceAppUserModelId().is_ok_and(|id| is_spotify_app(&id.to_string())))
+            .map(Spotify)
+    }
+}
+
+pub struct Spotify(MediaSession);
+
+impl Spotify {
+    pub fn playback(&self) -> Playback {
+        match self.0.GetPlaybackInfo().and_then(|info| info.PlaybackStatus()) {
+            Ok(Status::Playing) => Playback::Playing,
+            Ok(Status::Paused) => Playback::Paused,
+            _ => Playback::Other,
+        }
+    }
+
+    /// The song's title and artist.
+    pub fn song(&self) -> Option<(String, String)> {
+        let properties = self.0.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
+        Some((
+            properties.Title().map(|t| t.to_string()).unwrap_or_default(),
+            properties.Artist().map(|a| a.to_string()).unwrap_or_default(),
+        ))
+    }
+
+    /// Whether Spotify takes a seek now (not during an ad).
+    pub fn can_seek(&self) -> bool {
+        self.0
+            .GetPlaybackInfo()
+            .and_then(|info| info.Controls())
+            .and_then(|controls| controls.IsPlaybackPositionEnabled())
+            .unwrap_or(false)
+    }
+
+    /// Where Spotify is now: its last report, carried forward by the time since if it plays.
+    pub fn timeline(&self, playing: bool) -> Option<Timeline> {
+        let timeline = self.0.GetTimelineProperties().ok()?;
+        let reported = timeline.LastUpdatedTime().ok()?.UniversalTime;
+        let mut position = seconds(timeline.Position().ok()?.Duration);
+        if playing {
+            position += seconds(now_utc() - reported).max(0.0);
+        }
+        Some(Timeline {
+            position,
+            end: seconds(timeline.EndTime().ok()?.Duration),
+            reported,
+        })
+    }
+
+    /// Presses play (`true`) or pause. Returns whether Spotify took it.
+    pub fn press(&self, play: bool) -> bool {
+        let pressed = if play {
+            self.0.TryPlayAsync()
+        } else {
+            self.0.TryPauseAsync()
+        };
+        pressed.and_then(|op| op.join()).unwrap_or(false)
+    }
+
+    /// Moves Spotify to `position` seconds into its song. Returns whether Spotify took it.
+    pub fn seek(&self, position: f64) -> bool {
+        let ticks = (position.max(0.0) * 1e7) as i64;
+        self.0
+            .TryChangePlaybackPositionAsync(ticks)
+            .and_then(|op| op.join())
+            .unwrap_or(false)
+    }
+}
+
+fn seconds(ticks: i64) -> f64 {
+    ticks as f64 / 1e7
+}
+
+/// Now, in `DateTime` units: 100 ns since 1601, UTC.
+pub fn now_utc() -> i64 {
+    let time = unsafe { GetSystemTimePreciseAsFileTime() };
+    ((time.dwHighDateTime as i64) << 32) | time.dwLowDateTime as i64
+}
+
+fn is_spotify_app(id: &str) -> bool {
+    id.to_ascii_lowercase().contains("spotify")
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn spotify_app_ids() {
+        assert!(super::is_spotify_app("Spotify.exe"));
+        assert!(super::is_spotify_app("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"));
+        assert!(!super::is_spotify_app(
+            "Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic"
+        ));
+    }
+}

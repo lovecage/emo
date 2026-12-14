@@ -1,10 +1,12 @@
 // @ts-check
 import { Player, SPEED_MIN, SPEED_MAX } from './engine.js';
+import { LiveSound } from './live.js';
 
 /** @param {string} id */
 const $ = (id) => /** @type {any} */ (document.getElementById(id));
 
 const player = new Player();
+const live = new LiveSound(player.ctx, player.chain.input);
 /** The current song's names, for the export's file name and tags. */
 const song = { title: '', artist: '' };
 let seeking = false;
@@ -34,6 +36,33 @@ function showError(text) {
   showStatus(text, { error: true });
 }
 
+// Tabs -------------------------------------------------------------------------
+
+/** @type {'song' | 'spotify'} */
+let tab = 'song';
+
+/** Shows a tab. The spotify tab is Spotify mode: opening it starts emo playing Spotify, leaving it stops. @param {'song' | 'spotify'} name */
+function showTab(name) {
+  if (name === tab) return;
+  tab = name;
+  for (const each of /** @type {const} */ (['song', 'spotify'])) {
+    $(`${each}-tab`).hidden = each !== name;
+    $(`tab-${each}`).setAttribute('aria-selected', String(each === name));
+  }
+  if (name === 'spotify') {
+    if (player.playing) togglePlay();
+    applyReverb();
+    live.start(onLiveEvent).catch((error) => showLiveError(String(error)));
+    tickLive();
+  } else {
+    live.stop();
+    applyReverb();
+  }
+}
+
+$('tab-song').addEventListener('click', () => showTab('song'));
+$('tab-spotify').addEventListener('click', () => showTab('spotify'));
+
 // Loading ----------------------------------------------------------------------
 
 /**
@@ -42,11 +71,11 @@ function showError(text) {
  * @param {{ title: string, artist: string, note?: string }} meta
  */
 async function loadSong(bytes, meta) {
-  showStatus('Reading the song…');
+  showStatus('reading the song…');
   try {
     await player.load(bytes);
   } catch {
-    showError("emo can't read this file. MP3, WAV, FLAC, AAC, OGG and Opus files work, and the audio of MP4 videos.");
+    showError("emo can't read this file. mp3, wav, flac, aac, ogg and opus files work, and the audio of mp4 videos.");
     return false;
   }
   song.title = meta.title;
@@ -55,6 +84,10 @@ async function loadSong(bytes, meta) {
   $('title').title = meta.title;
   $('subtitle').textContent = meta.note || meta.artist;
   $('player').hidden = false;
+  // With a song in, the drop zone gives way to the player; the folder button opens the next file.
+  $('drop').hidden = true;
+  $('open').hidden = false;
+  $('link').placeholder = 'paste a link';
   hideStatus();
   updateTransport();
   return true;
@@ -62,6 +95,7 @@ async function loadSong(bytes, meta) {
 
 /** @param {File} file */
 async function openFile(file) {
+  showTab('song');
   loadSong(await file.arrayBuffer(), { title: file.name.replace(/\.[^.]+$/, ''), artist: '' });
 }
 
@@ -101,6 +135,7 @@ function asLink(text) {
 
 /** @param {string} text */
 async function loadLink(text) {
+  showTab('song');
   const url = asLink(text);
   $('link').value = url;
   const request = ++linkRequest;
@@ -108,7 +143,7 @@ async function loadLink(text) {
   events.onmessage = (/** @type {{ text: string, progress: number | null }} */ event) => {
     if (request === linkRequest) showStatus(event.text, { progress: event.progress, cancel: true });
   };
-  showStatus('Starting…', { cancel: true });
+  showStatus('starting…', { cancel: true });
   try {
     const song = await invoke('fetch_link', { url, onEvent: events });
     if (request !== linkRequest) return;
@@ -166,7 +201,7 @@ function updateTransport() {
   if (!seeking) $('seek').value = duration ? position / duration : 0;
   paintFill($('seek'));
   $('time').textContent = `${clock(position / speed)} / ${clock(duration / speed)}`;
-  document.body.classList.toggle('playing', player.playing);
+  $('player').classList.toggle('playing', player.playing);
 }
 
 function tick() {
@@ -195,43 +230,134 @@ $('seek').addEventListener('change', () => {
 
 document.addEventListener('keydown', (event) => {
   const typing = event.target instanceof HTMLInputElement && event.target.type === 'text';
-  if (event.code === 'Space' && !typing && !$('player').hidden) {
+  if (event.code !== 'Space' || typing) return;
+  if (tab === 'song' && !$('player').hidden) {
     event.preventDefault();
     togglePlay();
+  } else if (tab === 'spotify' && !$('live-now').hidden) {
+    event.preventDefault();
+    pressLive();
   }
 });
 
 // Sliders ----------------------------------------------------------------------
 
-const speed = $('speed');
-speed.min = SPEED_MIN;
-speed.max = SPEED_MAX;
+const VOLUME_KEY = 'volume'; // where the song tab's volume is remembered between launches
 
-function applySpeed() {
-  player.setSpeed(Number(speed.value));
-  $('speed-out').textContent = `${Number(speed.value).toFixed(2)}×`;
-  paintFill(speed);
+/**
+ * Wires a slider: shows its value, applies it, and resets to `initial` on double-click.
+ * @param {string} id
+ * @param {(value: number) => string} format
+ * @param {(value: number) => void} apply
+ * @param {number} initial
+ */
+function slider(id, format, apply, initial) {
+  const input = $(id);
+  const update = () => {
+    const out = $(`${id}-out`);
+    if (out) out.textContent = format(Number(input.value));
+    paintFill(input);
+    apply(Number(input.value));
+  };
+  input.addEventListener('input', update);
+  input.addEventListener('dblclick', () => {
+    input.value = initial;
+    update();
+  });
+  update();
+}
+
+const speedText = (/** @type {number} */ value) => `${value.toFixed(2)}×`;
+const percent = (/** @type {number} */ value) => `${Math.round(value * 100)}%`;
+
+$('speed').min = SPEED_MIN;
+$('speed').max = SPEED_MAX;
+slider('speed', speedText, (value) => {
+  player.setSpeed(value);
   updateTransport();
-}
+}, 1);
 
+/** The reverb chain is shared: the open tab's slider sets it. */
 function applyReverb() {
-  player.setReverb(Number($('reverb').value));
-  $('reverb-out').textContent = `${Math.round(Number($('reverb').value) * 100)}%`;
-  paintFill($('reverb'));
+  player.setReverb(Number($(tab === 'song' ? 'reverb' : 'live-reverb').value));
+}
+slider('reverb', percent, applyReverb, 0);
+
+$('volume').value = localStorage.getItem(VOLUME_KEY) ?? 1;
+slider('volume', percent, (value) => {
+  player.setVolume(value);
+  localStorage.setItem(VOLUME_KEY, String(value));
+}, 1);
+$('volume').closest('label').title = 'volume (double-click to reset)';
+
+// Spotify tab ------------------------------------------------------------------
+
+$('live-speed').min = SPEED_MIN;
+$('live-speed').max = 1; // emo can't play Spotify's sound before Spotify does
+slider('live-speed', speedText, (value) => live.setSpeed(value), 1);
+slider('live-reverb', percent, applyReverb, 0);
+
+let livePlaying = false;
+
+/** @param {string} text */
+function showLiveError(text) {
+  $('live-error').textContent = text;
+  $('live-error').hidden = false;
 }
 
-speed.addEventListener('input', applySpeed);
-$('reverb').addEventListener('input', applyReverb);
-speed.addEventListener('dblclick', () => {
-  speed.value = 1;
-  applySpeed();
-});
-$('reverb').addEventListener('dblclick', () => {
-  $('reverb').value = 0;
-  applyReverb();
-});
-applySpeed();
-applyReverb();
+/** @param {import('./live.js').LiveEvent} event */
+function onLiveEvent(event) {
+  if (event.kind === 'jump') {
+    live.clear();
+    return;
+  }
+  if (event.kind === 'joined') {
+    // Counted for the end-to-end test: joins made on the sound, and all joins.
+    const [matched, all] = ($('live').dataset.joins ?? '0/0').split('/').map(Number);
+    $('live').dataset.joins = `${matched + (event.matched ? 1 : 0)}/${all + 1}`;
+    return;
+  }
+  $('live-error').hidden = event.kind !== 'error';
+  if (event.kind === 'error') {
+    showLiveError(event.text);
+    return;
+  }
+  const now = event.kind === 'song';
+  $('live-waiting').hidden = now;
+  $('live-now').hidden = !now;
+  if (event.kind !== 'song') return;
+  livePlaying = event.playing;
+  live.setPaused(!event.playing);
+  $('live-title').textContent = event.title || 'spotify';
+  $('live-title').title = event.title;
+  $('live-artist').textContent = event.artist;
+  $('live-state').textContent = event.playing ? 'playing from spotify' : 'paused in spotify';
+  $('live').classList.toggle('playing', event.playing);
+  $('live').classList.toggle('paused', !event.playing);
+}
+
+function pressLive() {
+  live.press(!livePlaying).catch((error) => showLiveError(String(error)));
+}
+$('live-play').addEventListener('click', pressLive);
+
+let liveTicking = false;
+
+/** Shows how far emo is behind Spotify while the spotify tab is open. */
+function tickLive() {
+  if (liveTicking) return;
+  liveTicking = true;
+  const step = () => {
+    if (tab !== 'spotify') {
+      liveTicking = false;
+      return;
+    }
+    $('live-behind').textContent = livePlaying ? `${live.behind.toFixed(1)} s behind spotify` : '';
+    $('live-bar').style.width = livePlaying ? `${Math.min(1, live.behind / live.leadMax) * 100}%` : '0%';
+    setTimeout(step, 250);
+  };
+  step();
+}
 
 // Export -----------------------------------------------------------------------
 
@@ -270,15 +396,15 @@ async function exportSong() {
   const path = await invoke('pick_save_path', { name, format });
   if (!path) return;
   $('export').disabled = true;
-  showStatus('Rendering…', { progress: 0 });
+  showStatus('rendering…', { progress: 0 });
   try {
-    const { channels, frames, sampleRate } = await player.render((progress) => showStatus('Rendering…', { progress }));
-    showStatus('Saving…');
+    const { channels, frames, sampleRate } = await player.render((progress) => showStatus('rendering…', { progress }));
+    showStatus('saving…');
     const header = { path, format, sampleRate, title: name, artist: song.artist };
     await invoke('export_audio', exportBody(header, channels, frames));
-    showStatus(`Saved ${path.split('\\').pop()}`, { done: true });
+    showStatus(`saved ${path.split('\\').pop()}`, { done: true });
   } catch (error) {
-    showError(`Couldn't export: ${error}`);
+    showError(`couldn't export: ${error}`);
   } finally {
     $('export').disabled = false;
   }

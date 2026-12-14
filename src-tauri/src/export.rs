@@ -18,13 +18,13 @@ const MP3_CHUNK: usize = 1152 * 64;
 #[tauri::command(async)]
 pub fn pick_save_path(window: tauri::WebviewWindow, name: String, format: String) -> Option<String> {
     let (label, extension) = if format == "wav" {
-        ("WAV audio", "wav")
+        ("wav audio", "wav")
     } else {
-        ("MP3 audio", "mp3")
+        ("mp3 audio", "mp3")
     };
     rfd::FileDialog::new()
         .set_parent(&window)
-        .set_title("Export")
+        .set_title("export")
         .set_file_name(format!("{}.{extension}", file_name(&name)))
         .add_filter(label, &[extension])
         .save_file()
@@ -45,7 +45,7 @@ struct Header {
 #[tauri::command(async)]
 pub fn export_audio(request: Request<'_>) -> Result<(), String> {
     let InvokeBody::Raw(body) = request.body() else {
-        return Err("The export arrived in the wrong shape.".into());
+        return Err("the export arrived in the wrong shape.".into());
     };
     let (header, samples) = split(body)?;
     // Written beside the target first, so a failed write never leaves half a file there.
@@ -62,14 +62,14 @@ pub fn export_audio(request: Request<'_>) -> Result<(), String> {
         .and_then(|()| fs::rename(&part, &header.path).map_err(|e| e.to_string()))
         .map_err(|e| {
             let _ = fs::remove_file(&part);
-            format!("Couldn't save {}: {e}", header.path.display())
+            format!("couldn't save {}: {e}", header.path.display())
         })
 }
 
 /// The header, and the samples still as little-endian bytes: they are converted a chunk
 /// at a time while encoding, so a long song isn't held twice.
 fn split(body: &[u8]) -> Result<(Header, &[u8]), String> {
-    let shape = || "The export arrived in the wrong shape.".to_string();
+    let shape = || "the export arrived in the wrong shape.".to_string();
     let length = u32::from_le_bytes(body.get(..4).ok_or_else(shape)?.try_into().unwrap()) as usize;
     let header = body.get(4..4 + length).ok_or_else(shape)?;
     let header: Header = serde_json::from_slice(header).map_err(|_| shape())?;
@@ -85,11 +85,11 @@ fn floats(bytes: &[u8]) -> impl Iterator<Item = f32> + '_ {
 }
 
 fn mp3(out: &mut impl Write, samples: &[u8], sample_rate: u32, title: &str, artist: &str) -> Result<(), String> {
-    let failed = |e: &dyn std::fmt::Display| format!("The MP3 encoder failed: {e}");
+    let failed = |e: &dyn std::fmt::Display| format!("the mp3 encoder failed: {e}");
     // LAME's own Xing/Info tag is off: a constant-bitrate file doesn't need it, and the ID3
     // tag is written by `id3v2` so any language's characters survive.
     let mut encoder = Builder::new()
-        .ok_or("Couldn't start the MP3 encoder.")?
+        .ok_or("couldn't start the mp3 encoder.")?
         .with_num_channels(CHANNELS as u8)
         .and_then(|b| b.with_sample_rate(sample_rate))
         .and_then(|b| b.with_brate(Bitrate::Kbps320))
@@ -146,7 +146,7 @@ fn id3v2(title: &str, artist: &str) -> Vec<u8> {
 
 /// 16-bit PCM WAV with triangular dither.
 fn wav(out: &mut impl Write, samples: &[u8], sample_rate: u32) -> Result<(), String> {
-    let data = u32::try_from(samples.len() / 2).map_err(|_| "The song is too long for a WAV file; export an MP3.")?;
+    let data = u32::try_from(samples.len() / 2).map_err(|_| "the song is too long for a wav file; export an mp3.")?;
     let channels = CHANNELS as u16;
     let mut header = Vec::with_capacity(44);
     header.extend_from_slice(b"RIFF");

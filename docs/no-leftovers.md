@@ -18,6 +18,7 @@ emo never leaves a downloaded song on disk (the owner's call, 2026-12-14: "i jus
 - At exit, `Job::kill_all()` kills every open job before emo deletes its folder, so no helper still holds a file.
 - A helper joins its job a moment after it starts. yt-dlp and curl start no child process that early.
 - emo itself is in no job, so the window's WebView2 processes are left alone.
+- One process is started outside the jobs on purpose: Spotify mode's guard, which is emo itself waiting for emo to end, so that it can put Spotify's volume-mixer level back after a crash. It exits once it has, and holds no file (`docs/live.md`, *Putting Spotify's level back*).
 - yt-dlp's `TEMP` and `TMP` point at the fetch's folder (`tools::yt_dlp`). yt-dlp.exe unpacks itself (PyInstaller) into a temp folder on every run, and its JavaScript runtime may get scripts as temp files. Both land in emo's folder, so a killed yt-dlp leaves nothing in the user's own temp folder.
 - A helper fetched into `%LOCALAPPDATA%\app.emo\bin` is written as `<name>.<pid>.part` first. Startup deletes the parts whose process is gone (`docs/links.md`, *Helpers*).
 

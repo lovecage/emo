@@ -32,9 +32,20 @@ main {
   gap: 14px;
 }
 
+[hidden] {
+  display: none !important;
+}
+
+.top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 4px;
+}
+
 .logo {
   width: fit-content;
-  margin: 0 0 4px;
+  margin: 0;
   font-size: 40px;
   font-weight: 700;
   letter-spacing: -0.05em;
@@ -93,7 +104,7 @@ button {
 
 .drop {
   display: block;
-  padding: 16px;
+  padding: 120px 16px;
   border: 1px dashed var(--line);
   border-radius: 12px;
   color: var(--muted);
@@ -175,11 +186,6 @@ button {
   border: 1px solid var(--line);
   border-radius: 14px;
   background: var(--panel);
-}
-
-.player[hidden],
-.status[hidden] {
-  display: none;
 }
 
 .title {
@@ -303,4 +309,157 @@ input[type='range']::-webkit-slider-thumb {
   border: 1px solid var(--line);
   border-radius: 10px;
   background: var(--bg);
+}
+
+/* Tabs ------------------------------------------------------------------------ */
+
+.tabs {
+  display: flex;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--panel);
+}
+
+.tabs button {
+  padding: 6px 16px;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: var(--muted);
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.tabs button[aria-selected='true'] {
+  background: var(--glow);
+  color: #1a1320;
+}
+
+.tab {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.icon-button {
+  flex: none;
+  width: 42px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.icon-button svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 1.8;
+}
+
+/* Volume ---------------------------------------------------------------------- */
+
+.song-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.song-row .song {
+  min-width: 0;
+}
+
+.volume {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-top: 2px;
+}
+
+.volume svg {
+  width: 18px;
+  height: 18px;
+  fill: var(--muted);
+}
+
+.volume svg path + path {
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}
+
+.volume input {
+  width: 76px;
+}
+
+/* Spotify tab ----------------------------------------------------------------- */
+
+.live-now {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.live {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #f0abfc;
+  box-shadow: 0 0 0 4px rgb(240 171 252 / 0.15);
+}
+
+.paused .dot {
+  background: var(--muted);
+  box-shadow: none;
+}
+
+.lead {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.waiting {
+  padding: 40px 18px;
+  text-align: center;
+  color: var(--muted);
+}
+
+.waiting b {
+  display: block;
+  margin-bottom: 6px;
+  color: var(--text);
+  font-size: 15px;
+}
+
+.live-error {
+  margin: 0;
+  color: var(--error);
+  font-size: 13px;
+}
+
+.note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
 }

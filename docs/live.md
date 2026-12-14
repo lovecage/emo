@@ -1,0 +1,60 @@
+# Spotify mode
+
+The spotify tab plays the Spotify desktop app's own sound through emo's speed and reverb, live (the owner's call, 2026-12-14). The code is in `src-tauri/src/live/` and `ui/live.js`, `ui/live-worklet.js`. The Windows behaviour it relies on is measured in [docs/research/spotify-capture](research/spotify-capture/spotify-capture.md).
+
+## The sound path
+
+1. `live_start` starts one worker thread (`live/mod.rs`). It owns every Windows object Spotify mode uses, so none crosses threads.
+2. Every `SCAN_EVERY` the worker finds Spotify's volume-mixer sessions on every active output device (`mixer::spotify_sessions`, by the process's file name, `Spotify.exe`), turns them down to `LIVE_MIXER_LEVEL`, and starts a capture of the playing session's process tree (`capture.rs`) at the window's sample rate, 32-bit float stereo.
+3. Each captured stretch is multiplied by the level Spotify had divided by the level it has now, so emo plays as loud as Spotify did. Spotify's own volume slider acts inside Spotify, before the capture, so it sets how loud emo plays Spotify; it is separate from the mixer level (measured, 2026-12-14).
+4. The captured sound goes into a `join::Stream`, which holds it for the window. The window pulls it with `live_take`, which returns [f32 seconds still held][f32 samples, interleaved stereo]. `live.js` keeps `AHEAD` of sound in the worklet and pulls on each report the worklet sends from the audio thread, not on a timer, because a window's timers slow down in the background.
+5. `live-worklet.js` plays the sound at the chosen speed with linear interpolation, as `playbackRate` does in the song tab, into the same reverb chain (`docs/sound.md`). The speed slider stops at 1×: emo can't play Spotify's sound before Spotify does.
+
+The worker reads Spotify's Windows media session (`media.rs`), the session a keyboard's media keys use: whether it plays on every pass, its position every `TIMELINE_EVERY`, its song and artist every `SONG_EVERY`. The window gets `Event::Song` (whether the user has Spotify playing; emo's own pauses don't count), or `Event::Waiting` when Spotify isn't open. The play button sends `live_press` to the worker, which presses play or pause as the user.
+
+## Slowing down
+
+Slowed down, emo plays less song a second than Spotify makes, so the stream it holds grows. The worker keeps it between `LIVE_LEAD_MIN` and `LIVE_LEAD_MAX` (`keep_lead`):
+1. At `LIVE_LEAD_MAX`, it presses pause and cuts the held stream at the moment of the command, read on the clock the capture stamps its packets with (`clock`, `frames_after`). Spotify's fade-out starts after the command, so the stream ends on unfaded sound.
+2. Once Spotify reports the pause and its position, emo moves it back `LIVE_REWIND` (`Seek::Done`). Without a fresh report within `REPORT_WAIT`, it works the position out from the last one.
+3. At `LIVE_LEAD_MIN`, it presses play. Spotify fades in over the replayed stretch.
+4. `Stream::replay` looks for the `JOIN_WINDOW` of sound just before the cut in the replay, within `JOIN_SLACK` of where the seek should have put it (`LIVE_REWIND − REPORT_LEAD` after the replay's first sound), by normalized correlation. On a match of at least `JOIN_MATCH` it crossfades into the replay over `JOIN_FADE` and carries on from there. The fades lie in the overlap and are never heard.
+5. Sound before the cut quieter than `JOIN_QUIET`, or no match good enough, joins by the seek's timing instead.
+
+The replay lands a fraction of a sample off the captured grid (0.3 of a sample, measured); the crossfade covers that step rather than a fractional shift. `join.rs`'s tests play pauses, fades, offset seeks, off-grid replays, silence and a different replay through a stream.
+
+emo doesn't pause Spotify within `LIVE_EDGE` of a song's start or end, so a rewind stays inside one song and clear of Spotify's crossfade. Where Spotify allows no seek (during an ad), emo pauses and resumes it plainly (`Seek::Plain`): the fades are heard there.
+
+## Following the user
+
+- **Pause in Spotify:** Windows reports it about `PAUSE_REPORTED_AFTER` after the command, once the fade-out is done, so emo cuts that far back, before the fade, and rewinds Spotify as for its own pause. The window holds its sound at once. When too little of the stream is still held for a cut there (the window has already played past it, as at 1×), the pause is plain: what was captured plays out, and the resume carries on from Spotify's first sound.
+- **Play in Spotify, or emo's play button:** the replay is joined as above, and the window carries on from what was heard.
+- **A seek, next or previous in Spotify:** a position more than `JUMP` from where Spotify should be, other than one song ending into the next, drops everything held (`Event::Jump`), and emo plays the new spot at once. A move while paused does the same on the resume (`Seek::Moved`).
+- **Leaving the spotify tab or closing emo:** `give_back` moves Spotify back by what emo held, to what was last heard, when that was at least `GIVE_BACK_FROM`, and presses play if emo had paused it.
+
+Measured on 2026-12-14 with Spotify playing a song at 0.8× (`node tests/e2e.mjs live 60 0.8`): emo's lead rose to `LIVE_LEAD_MAX`, emo paused and rewound Spotify, resumed it at `LIVE_LEAD_MIN`, and joined on the sound; the tab kept saying "playing from spotify". emo's own output, recorded from its WebView2 audio service over 52 s, had no 25 ms stretch more than 15 dB below the second around it. A pause and a play on emo's button, 3 s apart with 3 s held, joined on the sound with no such dip either. Leaving the tab during one of emo's pauses left Spotify playing.
+
+Not measured: a skip, a seek or a pause made in Spotify's own window while slowed, Spotify Free's ads, and Spotify's crossfade setting.
+
+## Guarding against loud bursts
+
+The capture is multiplied by about 1,000 while Spotify sits at `LIVE_MIXER_LEVEL`, so sound captured at any other level would play far too loud.
+- The gain uses the session's level read for each stretch, so a level the user raises in the Volume Mixer is played at its own gain until the next scan turns it down again and saves it as Spotify's level.
+- For `SETTLE` after emo turns a session down or starts a capture, the captured sound is silenced: it may still carry the old level.
+- A stretch with a sample past `SAFETY_PEAK` after the gain is silenced.
+
+## Putting Spotify's level back
+
+Windows remembers an app's mixer level across restarts, so a level emo leaves turned down stays down. emo writes each level it changes to `LEVEL_FILE` in `%LOCALAPPDATA%\app.emo` before changing it, and puts it back:
+- **Leaving the spotify tab, or closing emo:** `live::stop` ends the worker, which restores the levels and deletes the file.
+- **A Windows shutdown:** tao turns `WM_ENDSESSION` into `RunEvent::Exit`, which calls `live::stop`.
+- **A crash, or emo ended in Task Manager:** the guard, `emo.exe --guard <pid> <file>`, started once per run when the spotify tab first opens, waits for emo's process to end and restores what the file still holds (`mixer::guard`). It is started outside any job emo runs in, so it outlives emo.
+- **A power cut, or Spotify closed while the tab was open:** the file stays; the next emo start, or the end of Spotify mode, retries every `RESTORE_RETRY` until Spotify's session appears (`mixer::restore_left_over`).
+
+A level the user has moved since emo turned it down is left as the user set it.
+
+Measured on 2026-12-14 with Spotify playing: the tab held Spotify at 0.001 and emo's output was about 1,000 times Spotify's captured level; leaving the tab, a forced kill (restored within 0.5 s by the guard), a `WM_ENDSESSION` with the guard stopped, and a level file left at 0.001 before emo started (restored within 0.5 s) each put Spotify back at 1.0 and deleted the file.
+
+## Measuring emo's own sound
+
+Windows' per-process capture of emo's process tree hears nothing from the window: WebView2's sound comes from its audio-service process (`msedgewebview2.exe --utility-sub-type=audio.mojom.AudioService`, a child of emo's WebView2 browser process). Capture that process to measure what emo plays.

@@ -108,6 +108,14 @@ export class Player {
     this.startedAt = 0; // ctx.currentTime when playback last started or changed speed
     this.onEnd = () => {};
     this.chain = chain(this.ctx, 0);
+    /** The song tab's volume, for listening only: exports leave it out. */
+    this.volume = new GainNode(this.ctx);
+    this.volume.connect(this.chain.input);
+  }
+
+  /** @param {number} level 0 to 1, as the slider shows it; heard as its square, closer to how loudness feels */
+  setVolume(level) {
+    this.volume.gain.setTargetAtTime(level * level, this.ctx.currentTime, MIX_SMOOTHING);
   }
 
   get playing() {
@@ -137,7 +145,7 @@ export class Player {
     if (this.offset >= this.duration) this.offset = 0;
     this.ctx.resume();
     const source = new AudioBufferSourceNode(this.ctx, { buffer: this.buffer, playbackRate: this.speed });
-    source.connect(this.chain.input);
+    source.connect(this.volume);
     source.onended = () => {
       if (this.source !== source) return;
       this.source = null;
@@ -186,7 +194,7 @@ export class Player {
    */
   async render(onProgress = () => {}) {
     const buffer = this.buffer;
-    if (!buffer) throw new Error('No song is loaded.');
+    if (!buffer) throw new Error('no song is loaded');
     const sampleRate = this.ctx.sampleRate;
     const songFrames = Math.ceil((buffer.duration / this.speed) * sampleRate);
     const tailFrames = this.reverb > 0 ? Math.ceil(REVERB_LENGTH * sampleRate) : 0;

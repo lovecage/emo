@@ -1,0 +1,698 @@
+//! Spotify mode: emo plays the Spotify desktop app's own sound with its speed and reverb, live
+//! (docs/live.md). One worker thread owns the capture, Spotify's mixer level and its media
+//! session; the window pulls the sound with `live_take`.
+
+mod capture;
+mod join;
+mod media;
+mod mixer;
+
+pub use mixer::{guard, GUARD_FLAG};
+
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
+use tauri::ipc::{Channel, Response};
+use tauri::{AppHandle, Manager, State};
+use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+
+use capture::Capture;
+use join::{Joined, Stream, JOIN_FADE, JOIN_WINDOW};
+use media::{Media, Playback, Spotify, Timeline};
+use mixer::{Saved, LIVE_MIXER_LEVEL};
+
+/// How long the worker waits for sound before its other checks, in ms.
+const WAIT_MS: u32 = 20;
+/// How often Spotify's mixer sessions are checked: a new session is turned down, a moved level saved.
+const SCAN_EVERY: Duration = Duration::from_millis(500);
+/// How often the song's title and artist are read.
+const SONG_EVERY: Duration = Duration::from_millis(500);
+/// How often Spotify's position is read, to see the user move it.
+const TIMELINE_EVERY: Duration = Duration::from_millis(100);
+/// After emo turns a session down or starts a capture, sound captured for this long may still carry
+/// another level, so it's silenced.
+const SETTLE: Duration = Duration::from_millis(200);
+/// A captured stretch with a sample past this after the gain carries a level emo hasn't seen yet,
+/// and is silenced rather than played far too loud.
+const SAFETY_PEAK: f32 = 2.0;
+/// The most sound emo holds for the window, in seconds; older sound goes.
+const HELD_MAX: f64 = 30.0;
+
+/// Slowed down, emo pauses Spotify once it holds this much song ahead of what is heard, in seconds.
+pub const LIVE_LEAD_MAX: f64 = 6.0;
+/// And resumes it once this much is left: more than the rewind and the join take.
+const LIVE_LEAD_MIN: f64 = 2.5;
+/// How far emo moves Spotify back after pausing it, in seconds: room for the fade-in before the join.
+const LIVE_REWIND: f64 = 1.0;
+/// emo doesn't pause Spotify this close to a song's start or end, in seconds, so a rewind stays in
+/// one song and clear of Spotify's crossfade.
+const LIVE_EDGE: f64 = 3.0;
+
+// Spotify's timings, measured (docs/research/spotify-capture).
+/// Spotify's position reported after a pause lies this far after the pause command, in seconds.
+const REPORT_LEAD: f64 = 0.06;
+/// Windows reports a pause about this long after the command, in seconds; the fade-out starts after
+/// the command, so a cut this far before the report comes before the fade.
+const PAUSE_REPORTED_AFTER: f64 = 0.3;
+/// Spotify's sound comes back this long after a play command, in seconds.
+const RESUME_DELAY: f64 = 0.035;
+/// After emo presses play or pause, Windows may still report the old state for this long.
+const COMMAND_SETTLE: Duration = Duration::from_secs(1);
+/// emo waits this long for Spotify to report its position after a pause before working it out.
+const REPORT_WAIT: Duration = Duration::from_secs(1);
+/// emo gives up on a pause of its own that Spotify hasn't made after this, and carries on.
+const PAUSE_TIMEOUT: Duration = Duration::from_secs(3);
+/// Spotify's position this far from where it should be means the user moved it, in seconds.
+const JUMP: f64 = 1.5;
+/// On leaving Spotify mode, emo moves Spotify back to what was heard when it held at least this much, in seconds.
+const GIVE_BACK_FROM: f64 = 0.5;
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum Event {
+    /// Spotify isn't open.
+    Waiting,
+    /// `playing`: whether the user has Spotify playing. emo's own pauses don't count.
+    Song {
+        title: String,
+        artist: String,
+        playing: bool,
+    },
+    /// The user moved Spotify elsewhere: the window drops the sound it holds.
+    Jump,
+    /// A join over Spotify's pause fades: `matched` on the sound, or by timing.
+    Joined {
+        matched: bool,
+    },
+    Error {
+        text: String,
+    },
+}
+
+enum Command {
+    Press(bool),
+}
+
+#[derive(Default)]
+pub struct Live(Mutex<Option<Running>>);
+
+struct Running {
+    stop: Arc<AtomicBool>,
+    worker: JoinHandle<()>,
+    stream: Arc<Mutex<Stream>>,
+    commands: Sender<Command>,
+    rate: u32,
+    file: PathBuf,
+}
+
+/// At start: puts back a Spotify level that a power cut left turned down.
+pub fn restore_left_over(app_data: &Path) {
+    mixer::restore_left_over(app_data.join(mixer::LEVEL_FILE));
+}
+
+/// Starts Spotify mode. Returns `LIVE_LEAD_MAX`, for the window's "behind" bar.
+#[tauri::command]
+pub fn live_start(
+    app: AppHandle,
+    live: State<'_, Live>,
+    sample_rate: u32,
+    on_event: Channel<Event>,
+) -> Result<f64, String> {
+    stop(&live);
+    let file = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| e.to_string())?
+        .join(mixer::LEVEL_FILE);
+    mixer::start_guard(&file);
+    mixer::LIVE_RUNNING.store(true, Ordering::SeqCst);
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let stream = Arc::new(Mutex::new(Stream::new(sample_rate)));
+    let (commands, received) = channel();
+    let worker = std::thread::spawn({
+        let (file, stop, stream) = (file.clone(), stop_flag.clone(), stream.clone());
+        move || Worker::new(file, sample_rate, stream, on_event).run(&stop, &received)
+    });
+    *live.0.lock().unwrap() = Some(Running {
+        stop: stop_flag,
+        worker,
+        stream,
+        commands,
+        rate: sample_rate,
+        file,
+    });
+    Ok(LIVE_LEAD_MAX)
+}
+
+#[tauri::command]
+pub fn live_stop(live: State<'_, Live>) {
+    stop(&live);
+}
+
+/// Ends Spotify mode and gives Spotify back. Also called on exit, a Windows shutdown included.
+pub fn stop(live: &Live) {
+    let Some(running) = live.0.lock().unwrap().take() else {
+        return;
+    };
+    running.stop.store(true, Ordering::SeqCst);
+    let _ = running.worker.join();
+    mixer::LIVE_RUNNING.store(false, Ordering::SeqCst);
+    // Spotify closed meanwhile: its level is put back once it opens again.
+    mixer::restore_left_over(running.file);
+}
+
+/// Up to `frames` frames of the sound waiting, as [f32 seconds still waiting after these]
+/// [f32 samples, interleaved stereo], little-endian.
+#[tauri::command]
+pub fn live_take(live: State<'_, Live>, frames: u32) -> Response {
+    let mut bytes = Vec::new();
+    if let Some(running) = live.0.lock().unwrap().as_ref() {
+        let mut stream = running.stream.lock().unwrap();
+        let samples = stream.take(frames as usize);
+        let after = stream.held_frames() as f64 / running.rate as f64;
+        bytes.reserve(4 + samples.len() * 4);
+        bytes.extend_from_slice(&(after as f32).to_le_bytes());
+        for sample in samples {
+            bytes.extend_from_slice(&sample.to_le_bytes());
+        }
+    }
+    Response::new(bytes)
+}
+
+/// The window's play button: plays (`true`) or pauses Spotify, as the user.
+#[tauri::command]
+pub fn live_press(live: State<'_, Live>, play: bool) {
+    if let Some(running) = live.0.lock().unwrap().as_ref() {
+        let _ = running.commands.send(Command::Press(play));
+    }
+}
+
+/// Now, in the performance counter's 100 ns units that capture packets are stamped in.
+fn clock() -> u64 {
+    let (mut count, mut frequency) = (0i64, 1i64);
+    unsafe {
+        let _ = QueryPerformanceCounter(&mut count);
+        let _ = QueryPerformanceFrequency(&mut frequency);
+    }
+    (count as u128 * 10_000_000 / frequency.max(1) as u128) as u64
+}
+
+fn due(last: &mut Option<Instant>, every: Duration) -> bool {
+    let now = Instant::now();
+    if last.is_some_and(|t| now - t < every) {
+        return false;
+    }
+    *last = Some(now);
+    true
+}
+
+/// Spotify paused with emo holding sound back.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Seek {
+    /// Waiting for Spotify to report its position, then emo moves it back.
+    Pending,
+    /// Moved back to this position; the replay is joined on the sound before the cut.
+    Done(f64),
+    /// No rewind: Spotify carries on where it stopped (too little held, or no seek allowed).
+    Plain,
+    /// The user moved Spotify while it was paused: its sound starts afresh.
+    Moved,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Hold {
+    Free,
+    Paused {
+        since: Instant,
+        /// When the cut is, by the system clock, to check that a position report came after it.
+        at: i64,
+        seek: Seek,
+        /// The user paused, so emo waits for them; otherwise emo resumes once its lead runs low.
+        by_user: bool,
+    },
+}
+
+struct Worker {
+    rate: u32,
+    stream: Arc<Mutex<Stream>>,
+    events: Channel<Event>,
+    saved: Saved,
+    media: Media,
+    spotify: Option<Spotify>,
+    sessions: Vec<mixer::Session>,
+    capture: Option<Capture>,
+    capture_error: Option<String>,
+    /// Frames captured so far, and the recording time of recent packets' first frames.
+    captured: u64,
+    times: VecDeque<(u64, u64)>,
+    quiet_until: Instant,
+    hold: Hold,
+    user_paused: bool,
+    playback: Playback,
+    /// A play or pause emo pressed, which Windows may not report yet.
+    expect: Option<(Playback, Instant)>,
+    /// Spotify's position at the last reading, and when that was.
+    timeline: Option<(Timeline, Instant)>,
+    song: Option<(String, String)>,
+    sent: Option<Event>,
+    last_scan: Option<Instant>,
+    last_song: Option<Instant>,
+    last_timeline: Option<Instant>,
+}
+
+impl Worker {
+    fn new(file: PathBuf, rate: u32, stream: Arc<Mutex<Stream>>, events: Channel<Event>) -> Worker {
+        mixer::com();
+        Worker {
+            rate,
+            stream,
+            events,
+            saved: Saved::load(file),
+            media: Media::default(),
+            spotify: None,
+            sessions: Vec::new(),
+            capture: None,
+            capture_error: None,
+            captured: 0,
+            times: VecDeque::new(),
+            quiet_until: Instant::now(),
+            hold: Hold::Free,
+            user_paused: false,
+            playback: Playback::Other,
+            expect: None,
+            timeline: None,
+            song: None,
+            sent: None,
+            last_scan: None,
+            last_song: None,
+            last_timeline: None,
+        }
+    }
+
+    fn run(mut self, stop: &AtomicBool, commands: &Receiver<Command>) {
+        while !stop.load(Ordering::SeqCst) {
+            if due(&mut self.last_scan, SCAN_EVERY) {
+                self.scan();
+            }
+            self.read_sound();
+            while let Ok(Command::Press(play)) = commands.try_recv() {
+                self.press(play);
+            }
+            self.follow_spotify();
+            self.keep_lead();
+            if due(&mut self.last_song, SONG_EVERY) {
+                self.song = self.spotify.as_ref().and_then(Spotify::song);
+                self.report();
+            }
+        }
+        self.give_back();
+    }
+
+    fn seconds(&self, frames: usize) -> f64 {
+        frames as f64 / self.rate as f64
+    }
+
+    fn frames(&self, seconds: f64) -> usize {
+        (seconds.max(0.0) * self.rate as f64).round() as usize
+    }
+
+    fn lead(&self) -> f64 {
+        self.seconds(self.stream.lock().unwrap().held_frames())
+    }
+
+    fn send(&mut self, event: Event) {
+        let _ = self.events.send(event);
+    }
+
+    /// Sends the window what Spotify plays, when it changed.
+    fn report(&mut self) {
+        let event = match (&self.capture_error, &self.spotify, &self.song) {
+            (Some(text), _, _) => Event::Error { text: text.clone() },
+            (None, None, _) => Event::Waiting,
+            (None, Some(_), song) => {
+                let (title, artist) = song.clone().unwrap_or_default();
+                let playing = !self.user_paused && (self.playback == Playback::Playing || self.hold != Hold::Free);
+                Event::Song { title, artist, playing }
+            }
+        };
+        if self.sent.as_ref() != Some(&event) {
+            self.send(event.clone());
+            self.sent = Some(event);
+        }
+    }
+
+    /// Spotify's mixer sessions, its media session and the capture.
+    fn scan(&mut self) {
+        self.sessions = mixer::spotify_sessions();
+        if self.saved.hold_down(&self.sessions) {
+            self.quiet_until = Instant::now() + SETTLE;
+        }
+        self.spotify = self.media.spotify();
+        let pid = self.sessions.first().map(|s| s.pid);
+        if self.capture.as_ref().map(|c| c.pid) != pid {
+            self.capture = None;
+            if let Some(pid) = pid {
+                match Capture::start(pid, self.rate) {
+                    Ok(started) => {
+                        self.capture = Some(started);
+                        self.capture_error = None;
+                        self.quiet_until = self.quiet_until.max(Instant::now() + SETTLE);
+                    }
+                    Err(text) => self.capture_error = Some(text),
+                }
+            }
+        }
+    }
+
+    fn read_sound(&mut self) {
+        let Some(capture) = &self.capture else {
+            std::thread::sleep(Duration::from_millis(WAIT_MS as u64));
+            return;
+        };
+        capture.wait(WAIT_MS);
+        let mut chunk = Vec::new();
+        let packets = match capture.read(&mut chunk) {
+            Ok(packets) => packets,
+            Err(_) => {
+                // Spotify closed or switched devices: the next scan starts a new capture.
+                self.capture = None;
+                self.last_scan = None;
+                return;
+            }
+        };
+        for (frames, recorded) in packets {
+            self.times.push_back((self.captured, recorded));
+            self.captured += frames as u64;
+        }
+        let oldest = self.captured.saturating_sub(self.frames(HELD_MAX) as u64);
+        while self.times.len() > 1 && self.times[1].0 < oldest {
+            self.times.pop_front();
+        }
+        if chunk.is_empty() {
+            return;
+        }
+        let gain = self
+            .sessions
+            .first()
+            .and_then(|s| Some(self.saved.level(&s.device) / s.level()?.max(LIVE_MIXER_LEVEL)))
+            .unwrap_or(0.0);
+        let silence = Instant::now() < self.quiet_until || chunk.iter().any(|s| (s * gain).abs() > SAFETY_PEAK);
+        for sample in chunk.iter_mut() {
+            *sample = if silence { 0.0 } else { *sample * gain };
+        }
+        let joined = {
+            let mut stream = self.stream.lock().unwrap();
+            let joined = stream.push(&chunk);
+            stream.limit(self.frames(HELD_MAX));
+            joined
+        };
+        if let Some(joined) = joined {
+            self.send(Event::Joined {
+                matched: matches!(joined, Joined::Matched(_)),
+            });
+        }
+    }
+
+    /// How many of the frames captured so far were recorded after `time` (a `clock` reading).
+    fn frames_after(&self, time: u64) -> usize {
+        let at = match self.times.iter().rev().find(|(_, recorded)| *recorded <= time) {
+            Some(&(frame, recorded)) => frame + (time - recorded) * self.rate as u64 / 10_000_000,
+            None => self.times.front().map_or(self.captured, |&(frame, _)| frame),
+        };
+        self.captured.saturating_sub(at) as usize
+    }
+
+    /// Spotify paused at `time`: cuts the held sound there when enough of it is still held to rewind
+    /// and join; otherwise the window has already played past it, and the pause is plain.
+    fn cut(&mut self, time: u64, by_user: bool) {
+        let after = self.frames_after(time);
+        let mut stream = self.stream.lock().unwrap();
+        let room = self.frames(JOIN_WINDOW) + self.frames(JOIN_FADE);
+        let (after, seek) = if after + room <= stream.held_frames() {
+            (after, Seek::Pending)
+        } else {
+            (0, Seek::Plain)
+        };
+        stream.cut(after);
+        drop(stream);
+        let at = media::now_utc() - (self.seconds(after) * 1e7) as i64;
+        self.hold = Hold::Paused {
+            since: Instant::now(),
+            at,
+            seek,
+            by_user,
+        };
+    }
+
+    /// Spotify plays again: joins its sound on to what emo holds.
+    fn rejoin(&mut self) {
+        let Hold::Paused { seek, .. } = self.hold else { return };
+        let mut stream = self.stream.lock().unwrap();
+        match seek {
+            Seek::Done(_) => {
+                let expected = self.frames(LIVE_REWIND - REPORT_LEAD);
+                stream.replay(expected, self.frames(RESUME_DELAY) + expected);
+            }
+            Seek::Plain | Seek::Pending => stream.resume_plain(),
+            Seek::Moved => {
+                stream.clear();
+                drop(stream);
+                self.send(Event::Jump);
+                self.hold = Hold::Free;
+                self.timeline = None;
+                return;
+            }
+        }
+        drop(stream);
+        self.hold = Hold::Free;
+        self.timeline = None;
+    }
+
+    /// The window's play button.
+    fn press(&mut self, play: bool) {
+        if let (false, Hold::Paused { by_user, .. }) = (play, &mut self.hold) {
+            // Spotify is already paused for emo's lead: now emo waits for the user.
+            *by_user = true;
+            self.user_paused = true;
+            self.report();
+            return;
+        }
+        let Some(spotify) = &self.spotify else { return };
+        let time = clock();
+        if !spotify.press(play) {
+            return;
+        }
+        self.expect = Some((
+            if play { Playback::Playing } else { Playback::Paused },
+            Instant::now() + COMMAND_SETTLE,
+        ));
+        if play {
+            self.rejoin();
+            self.user_paused = false;
+        } else {
+            self.cut(time, true);
+            self.user_paused = true;
+        }
+        self.report();
+    }
+
+    /// Follows what the user does in Spotify: pause, play, and moving it elsewhere.
+    fn follow_spotify(&mut self) {
+        let Some(spotify) = &self.spotify else { return };
+        let observed = spotify.playback();
+        if let Some((want, until)) = self.expect {
+            if observed != want && Instant::now() < until {
+                return;
+            }
+            self.expect = None;
+            self.playback = observed;
+        }
+        if observed != self.playback {
+            let was = self.playback;
+            self.playback = observed;
+            match (observed, self.hold) {
+                (Playback::Paused, Hold::Free) if was == Playback::Playing => {
+                    // The user paused in Spotify; Windows reports it after the fade-out.
+                    let time = clock().saturating_sub((PAUSE_REPORTED_AFTER * 1e7) as u64);
+                    self.cut(time, true);
+                    self.user_paused = true;
+                    self.report();
+                }
+                (Playback::Playing, Hold::Paused { .. }) => {
+                    // The user played: after their own pause, or during one of emo's.
+                    self.rejoin();
+                    self.user_paused = false;
+                    self.report();
+                }
+                _ => {}
+            }
+        }
+
+        let Some(spotify) = &self.spotify else { return };
+        match self.hold {
+            Hold::Paused {
+                since,
+                at,
+                seek: Seek::Pending,
+                by_user,
+            } if observed == Playback::Paused => {
+                // Move Spotify back, from the position it reported after the pause.
+                let Some(timeline) = spotify.timeline(false) else {
+                    return;
+                };
+                let fresh = timeline.reported >= at;
+                if !fresh && since.elapsed() < REPORT_WAIT {
+                    return;
+                }
+                let paused_at = if fresh {
+                    timeline.position
+                } else {
+                    timeline.position + (at - timeline.reported) as f64 / 1e7
+                };
+                let target = (paused_at - LIVE_REWIND).max(0.0);
+                let seek = if spotify.can_seek() && spotify.seek(target) {
+                    Seek::Done(target)
+                } else {
+                    Seek::Plain
+                };
+                self.hold = Hold::Paused {
+                    since,
+                    at,
+                    seek,
+                    by_user,
+                };
+            }
+            Hold::Paused {
+                since,
+                by_user: false,
+                seek: Seek::Pending,
+                ..
+            } if since.elapsed() > PAUSE_TIMEOUT => {
+                // Spotify never paused: carry on.
+                self.stream.lock().unwrap().resume_plain();
+                self.hold = Hold::Free;
+            }
+            Hold::Paused {
+                since,
+                at,
+                seek: Seek::Done(target),
+                by_user,
+            } => {
+                // The user moving Spotify while it's paused.
+                if due(&mut self.last_timeline, TIMELINE_EVERY) {
+                    if let Some(timeline) = spotify.timeline(false) {
+                        if (timeline.position - target).abs() > JUMP {
+                            self.hold = Hold::Paused {
+                                since,
+                                at,
+                                seek: Seek::Moved,
+                                by_user,
+                            };
+                        }
+                    }
+                }
+            }
+            Hold::Free if observed == Playback::Playing && due(&mut self.last_timeline, TIMELINE_EVERY) => {
+                self.watch_for_jumps();
+            }
+            _ => {}
+        }
+    }
+
+    /// A position far from where Spotify should be is the user moving it, unless one song ran out
+    /// and the next began.
+    fn watch_for_jumps(&mut self) {
+        let Some(spotify) = &self.spotify else { return };
+        let Some(now) = spotify.timeline(true) else { return };
+        if let Some((before, read)) = self.timeline {
+            let predicted = before.position + read.elapsed().as_secs_f64();
+            let next_song = before.end - before.position < LIVE_EDGE + 1.0 && now.position < LIVE_EDGE + 1.0;
+            if (now.position - predicted).abs() > JUMP && !next_song {
+                self.stream.lock().unwrap().clear();
+                self.send(Event::Jump);
+            }
+        }
+        self.timeline = Some((now, Instant::now()));
+    }
+
+    /// Slowed down: pauses Spotify once emo holds `LIVE_LEAD_MAX` ahead, and resumes it at `LIVE_LEAD_MIN`.
+    fn keep_lead(&mut self) {
+        if self.expect.is_some() {
+            return;
+        }
+        let Some(spotify) = &self.spotify else { return };
+        let lead = self.lead();
+        match self.hold {
+            Hold::Free if !self.user_paused && self.playback == Playback::Playing && lead >= LIVE_LEAD_MAX => {
+                if !self.stream.lock().unwrap().is_flowing() {
+                    return;
+                }
+                let Some(timeline) = spotify.timeline(true) else { return };
+                let clear_of_edges = timeline.position >= LIVE_EDGE
+                    && (timeline.end <= 0.0 || timeline.end - timeline.position >= LIVE_EDGE);
+                if !clear_of_edges {
+                    return;
+                }
+                let time = clock();
+                let can_seek = spotify.can_seek();
+                if spotify.press(false) {
+                    self.expect = Some((Playback::Paused, Instant::now() + COMMAND_SETTLE));
+                    self.cut(time, false);
+                    if !can_seek {
+                        if let Hold::Paused { seek, .. } = &mut self.hold {
+                            *seek = Seek::Plain;
+                        }
+                    }
+                }
+            }
+            Hold::Paused {
+                by_user: false,
+                seek: Seek::Done(_) | Seek::Plain,
+                ..
+            } if lead <= LIVE_LEAD_MIN => {
+                if spotify.press(true) {
+                    self.expect = Some((Playback::Playing, Instant::now() + COMMAND_SETTLE));
+                    self.rejoin();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Leaving Spotify mode: Spotify goes back to what was last heard, plays again if emo paused it,
+    /// and gets its mixer level back.
+    fn give_back(mut self) {
+        self.capture = None;
+        let lead = self.lead();
+        if let Some(spotify) = &self.spotify {
+            match self.hold {
+                Hold::Free if self.playback == Playback::Playing && lead > GIVE_BACK_FROM => {
+                    if let Some(timeline) = spotify.timeline(true) {
+                        if timeline.position >= lead {
+                            spotify.seek(timeline.position - lead);
+                        }
+                    }
+                }
+                Hold::Paused { seek, by_user, .. } => {
+                    if let Seek::Done(target) = seek {
+                        let heard = target + LIVE_REWIND - REPORT_LEAD - lead;
+                        if heard >= 0.0 {
+                            spotify.seek(heard);
+                        }
+                    }
+                    if !by_user {
+                        spotify.press(true);
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.saved.restore(&mixer::spotify_sessions());
+    }
+}

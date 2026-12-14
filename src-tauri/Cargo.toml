@@ -1,6 +1,6 @@
 [package]
 name = "emo"
-version = "0.1.0"
+version = "0.2.0"
 description = "Slow down or speed up a song and add reverb"
 edition = "2021"
 license = "MIT"
@@ -14,6 +14,24 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rfd = { version = "0.18", default-features = false }
 mp3lame-encoder = "0.3"
+# Spotify mode: per-app capture, the volume mixer and media sessions. Tauri's WebView2 layer
+# already builds this crate, so it adds no download.
+windows = { version = "0.62", features = [
+    "Foundation",
+    "Media_Control",
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_Media_Multimedia",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Performance",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+] }
+# Named for the `implement` macro, which refers to it by this name.
+windows-core = "0.62"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",

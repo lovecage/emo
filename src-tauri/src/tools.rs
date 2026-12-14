@@ -83,10 +83,10 @@ pub fn ensure(job: &Job, dir: &Path, youtube: bool, status: &mut dyn FnMut(&str,
         return Ok(());
     }
     let _installing = LOCK.write().unwrap_or_else(|e| e.into_inner());
-    fs::create_dir_all(data().join("bin")).map_err(|e| format!("Couldn't make emo's folder: {e}"))?;
+    fs::create_dir_all(data().join("bin")).map_err(|e| format!("couldn't make emo's folder: {e}"))?;
     if !bin("yt-dlp.exe").exists() {
         download(job, YT_DLP_URL, &bin("yt-dlp.exe"), &mut |progress| {
-            status("Getting yt-dlp, the downloader (only the first time)…", progress)
+            status("getting yt-dlp, the downloader (only the first time)…", progress)
         })?;
         mark_checked();
     }
@@ -94,7 +94,7 @@ pub fn ensure(job: &Job, dir: &Path, youtube: bool, status: &mut dyn FnMut(&str,
         let zip = dir.join("deno.zip");
         download(job, DENO_URL, &zip, &mut |progress| {
             status(
-                "Getting Deno, which yt-dlp needs for YouTube (only the first time)…",
+                "getting deno, which yt-dlp needs for youtube (only the first time)…",
                 progress,
             )
         })?;
@@ -141,7 +141,7 @@ fn major_minor(version: &str) -> Option<(u32, u32)> {
 fn unzip_deno(job: &Job, zip: &Path) -> Result<(), String> {
     let unpacked = part_of(&bin("deno"));
     let _ = fs::remove_dir_all(&unpacked);
-    fs::create_dir_all(&unpacked).map_err(|e| format!("Couldn't unpack Deno: {e}"))?;
+    fs::create_dir_all(&unpacked).map_err(|e| format!("couldn't unpack deno: {e}"))?;
     let ok = job
         .spawn(
             Command::new(system32("tar.exe"))
@@ -156,9 +156,9 @@ fn unzip_deno(job: &Job, zip: &Path) -> Result<(), String> {
         .and_then(|mut child| child.wait())
         .is_ok_and(|status| status.success());
     let moved = if ok {
-        fs::rename(unpacked.join("deno.exe"), bin("deno.exe")).map_err(|e| format!("Couldn't unpack Deno: {e}"))
+        fs::rename(unpacked.join("deno.exe"), bin("deno.exe")).map_err(|e| format!("couldn't unpack deno: {e}"))
     } else {
-        Err("Couldn't unpack Deno.".into())
+        Err("couldn't unpack deno.".into())
     };
     let _ = fs::remove_dir_all(&unpacked);
     moved
@@ -186,7 +186,7 @@ fn download(job: &Job, url: &str, to: &Path, progress: &mut dyn FnMut(Option<f64
                 .stdout(Stdio::null())
                 .stderr(Stdio::piped()),
         )
-        .map_err(|e| format!("Couldn't start curl: {e}"))?;
+        .map_err(|e| format!("couldn't start curl: {e}"))?;
     // curl redraws its progress bar on stderr: "#####          42.5%".
     let mut stderr = child.stderr.take().expect("stderr is piped");
     let mut chunk = [0u8; 512];
@@ -216,7 +216,7 @@ fn download(job: &Job, url: &str, to: &Path, progress: &mut dyn FnMut(Option<f64
             "Couldn't download {url}. Check your internet connection. {reason}"
         ));
     }
-    fs::rename(&part, to).map_err(|e| format!("Couldn't save {}: {e}", to.display()))
+    fs::rename(&part, to).map_err(|e| format!("couldn't save {}: {e}", to.display()))
 }
 
 fn last_percent(text: &str) -> Option<f64> {

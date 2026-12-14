@@ -69,7 +69,7 @@ pub struct Fetches {
 /// A newer fetch or `cancel_fetch` ends this one with the error "cancelled".
 #[tauri::command(async)]
 pub fn fetch_link(fetches: State<'_, Fetches>, url: String, on_event: Channel<Event>) -> Result<Song, String> {
-    let job = Job::new().map_err(|e| format!("Couldn't start: {e}"))?;
+    let job = Job::new().map_err(|e| format!("couldn't start: {e}"))?;
     let fetch = Arc::new(Fetch {
         job,
         cancelled: AtomicBool::new(false),
@@ -105,7 +105,7 @@ pub fn take_audio(fetches: State<'_, Fetches>) -> Result<Response, String> {
         .unwrap()
         .take()
         .map(Response::new)
-        .ok_or_else(|| "No audio is waiting.".into())
+        .ok_or_else(|| "no audio is waiting.".into())
 }
 
 #[tauri::command]
@@ -117,13 +117,13 @@ pub fn cancel_fetch(fetches: State<'_, Fetches>) {
 
 fn fetch_audio(fetch: &Fetch, url: &str, status: &mut dyn FnMut(&str, Option<f64>)) -> Result<(Vec<u8>, Song), String> {
     if !(url.starts_with("https://") || url.starts_with("http://")) {
-        return Err("Paste a link that starts with https://".into());
+        return Err("paste a link that starts with https://".into());
     }
-    let dir = temp::new_dir().map_err(|e| format!("Couldn't make a temp folder: {e}"))?;
+    let dir = temp::new_dir().map_err(|e| format!("couldn't make a temp folder: {e}"))?;
     let mut result =
         tools::ensure(&fetch.job, &dir, needs_youtube(url), status).and_then(|()| attempt(fetch, url, &dir, status));
     if result.is_err() && !fetch.cancelled() && tools::update_due_after_failure() {
-        status("Updating yt-dlp and trying again…", None);
+        status("updating yt-dlp and trying again…", None);
         if tools::update_now() {
             result = attempt(fetch, url, &dir, status);
         }
@@ -152,7 +152,7 @@ fn attempt(
     };
     let info = download(fetch, dir, &target, status)?;
     let path = info["filepath"].as_str().ok_or("yt-dlp finished without a file.")?;
-    let bytes = fs::read(path).map_err(|e| format!("Couldn't read the download: {e}"))?;
+    let bytes = fs::read(path).map_err(|e| format!("couldn't read the download: {e}"))?;
     let song = match locked {
         Some(track) => matched_song(track, info["duration"].as_f64()),
         None => song_from(&info),
@@ -161,7 +161,7 @@ fn attempt(
 }
 
 fn download(fetch: &Fetch, dir: &Path, url: &str, status: &mut dyn FnMut(&str, Option<f64>)) -> Result<Value, String> {
-    status("Downloading…", Some(0.0));
+    status("downloading…", Some(0.0));
     let mut info = None;
     run_yt_dlp(
         fetch,
@@ -188,7 +188,7 @@ fn download(fetch: &Fetch, dir: &Path, url: &str, status: &mut dyn FnMut(&str, O
         |line| {
             if let Some(rest) = line.strip_prefix("emo-progress ") {
                 if let Some(progress) = download_progress(rest) {
-                    status("Downloading…", Some(progress));
+                    status("downloading…", Some(progress));
                 }
             } else if let Some(json) = line.strip_prefix("emo-info ") {
                 info = serde_json::from_str(json).ok();
@@ -211,7 +211,7 @@ fn song_from(info: &Value) -> Song {
     Song {
         title: text("track")
             .or_else(|| text("title"))
-            .unwrap_or_else(|| "Untitled".into()),
+            .unwrap_or_else(|| "untitled".into()),
         artist: ["artist", "creator", "uploader", "channel"]
             .iter()
             .find_map(|key| text(key))
@@ -231,7 +231,7 @@ fn run_yt_dlp(fetch: &Fetch, dir: &Path, args: &[&str], mut on_line: impl FnMut(
     let mut child = fetch
         .job
         .spawn(&mut command)
-        .map_err(|e| format!("Couldn't start yt-dlp: {e}"))?;
+        .map_err(|e| format!("couldn't start yt-dlp: {e}"))?;
     let mut stderr = child.stderr.take().expect("stderr is piped");
     let errors = thread::spawn(move || {
         let mut text = Vec::new();
@@ -275,9 +275,9 @@ fn explain(stderr: &str) -> String {
         "Connection reset",
     ];
     if offline.iter().any(|sign| reason.contains(sign)) {
-        return "Couldn't reach the site. Check your internet connection.".into();
+        return "couldn't reach the site. check your internet connection.".into();
     }
-    format!("Couldn't get this link: {reason}")
+    format!("couldn't get this link: {reason}")
 }
 
 // DRM-locked services --------------------------------------------------------------
@@ -337,16 +337,16 @@ fn locked_track(
 ) -> Result<Track, String> {
     match service {
         Locked::Spotify => {
-            status("Reading the Spotify link…", None);
+            status("reading the spotify link…", None);
             track_from_spotify_page(&curl(fetch, url, &[])?)
         }
         Locked::AppleMusic => {
-            status("Reading the Apple Music link…", None);
+            status("reading the apple music link…", None);
             let id = apple_song_id(url).ok_or(ONE_SONG)?;
             track_from_itunes(&curl(fetch, &format!("https://itunes.apple.com/lookup?id={id}"), &[])?)
         }
         Locked::Deezer => {
-            status("Reading the Deezer link…", None);
+            status("reading the deezer link…", None);
             // Share links (link.deezer.com, deezer.page.link) redirect to the track page.
             let url = match deezer_track_id(url) {
                 Some(_) => url.to_string(),
@@ -365,13 +365,13 @@ fn track_from_spotify_page(page: &str) -> Result<Track, String> {
     match meta.get("og:type").map(String::as_str) {
         Some("music.song") => {}
         Some(_) => return Err(ONE_SONG.into()),
-        None => return Err("Couldn't read this Spotify link. Paste the song's YouTube link instead.".into()),
+        None => return Err("couldn't read this spotify link. paste the song's youtube link instead.".into()),
     }
     Ok(Track {
         title: meta
             .get("og:title")
             .cloned()
-            .ok_or("Couldn't find the song's name on Spotify.")?,
+            .ok_or("couldn't find the song's name on spotify.")?,
         artist: meta.get("music:musician_description").cloned().unwrap_or_default(),
         seconds: meta.get("music:duration").and_then(|d| d.parse().ok()),
     })
@@ -396,10 +396,10 @@ fn apple_song_id(url: &str) -> Option<String> {
 
 /// Apple's public lookup: `results[0]` with `kind` "song", `trackName`, `artistName`, `trackTimeMillis`.
 fn track_from_itunes(json: &str) -> Result<Track, String> {
-    let data: Value = serde_json::from_str(json).map_err(|_| "Couldn't read Apple Music's answer.")?;
+    let data: Value = serde_json::from_str(json).map_err(|_| "couldn't read apple music's answer.")?;
     let song = &data["results"][0];
     if song["kind"] != "song" {
-        return Err("Couldn't find this song on Apple Music.".into());
+        return Err("couldn't find this song on apple music.".into());
     }
     Ok(Track {
         title: song["trackName"].as_str().unwrap_or_default().into(),
@@ -421,9 +421,9 @@ fn deezer_track_id(url: &str) -> Option<String> {
 
 /// Deezer's public API: `type` "track", `title`, `artist.name`, `duration`.
 fn track_from_deezer(json: &str) -> Result<Track, String> {
-    let data: Value = serde_json::from_str(json).map_err(|_| "Couldn't read Deezer's answer.")?;
+    let data: Value = serde_json::from_str(json).map_err(|_| "couldn't read deezer's answer.")?;
     if data["type"] != "track" {
-        return Err("Couldn't find this song on Deezer.".into());
+        return Err("couldn't find this song on deezer.".into());
     }
     Ok(Track {
         title: data["title"].as_str().unwrap_or_default().into(),
@@ -457,11 +457,11 @@ fn curl(fetch: &Fetch, url: &str, extra: &[&str]) -> Result<String, String> {
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped()),
         )
-        .map_err(|e| format!("Couldn't start curl: {e}"))?;
+        .map_err(|e| format!("couldn't start curl: {e}"))?;
     let output = child.wait_with_output().map_err(|e| e.to_string())?;
     if !output.status.success() {
         return Err(format!(
-            "Couldn't open the link. {}",
+            "couldn't open the link. {}",
             String::from_utf8_lossy(&output.stderr).trim()
         ));
     }
@@ -477,7 +477,7 @@ fn match_on_youtube_music(
     track: &Track,
     status: &mut dyn FnMut(&str, Option<f64>),
 ) -> Result<String, String> {
-    status("Finding the song on YouTube Music…", None);
+    status("finding the song on youtube music…", None);
     let query = format!("{} {}", track.artist, track.title);
     let search = format!("https://music.youtube.com/search?q={}#songs", encode(query.trim()));
     let mut results = Vec::new();
@@ -505,7 +505,7 @@ fn match_on_youtube_music(
             }
         },
     )?;
-    best_match(results, &track.title).ok_or_else(|| format!("Couldn't find \"{}\" on YouTube Music.", track.title))
+    best_match(results, &track.title).ok_or_else(|| format!("couldn't find \"{}\" on youtube music.", track.title))
 }
 
 /// The first result with the same title, else the first whose title contains it (a
@@ -541,9 +541,9 @@ fn words(text: &str) -> String {
 fn matched_song(track: Track, seconds: Option<f64>) -> Song {
     let differs = matches!((seconds, track.seconds), (Some(a), Some(b)) if (a - b).abs() > MATCH_TOLERANCE);
     let found = if differs {
-        "YouTube Music's closest match, maybe a different version"
+        "youtube music's closest match, maybe a different version"
     } else {
-        "from YouTube Music"
+        "from youtube music"
     };
     let note = if track.artist.is_empty() {
         found.to_string()
@@ -661,7 +661,7 @@ mod tests {
         assert_eq!(track_from_spotify_page(album).unwrap_err(), ONE_SONG);
         assert!(track_from_spotify_page("<html></html>")
             .unwrap_err()
-            .contains("YouTube link"));
+            .contains("youtube link"));
     }
 
     #[test]
@@ -780,11 +780,11 @@ mod tests {
             artist: "Band".into(),
             seconds: Some(200.0),
         };
-        assert_eq!(matched_song(track(), Some(203.0)).note, "Band · from YouTube Music");
-        assert_eq!(matched_song(track(), None).note, "Band · from YouTube Music");
+        assert_eq!(matched_song(track(), Some(203.0)).note, "Band · from youtube music");
+        assert_eq!(matched_song(track(), None).note, "Band · from youtube music");
         assert_eq!(
             matched_song(track(), Some(260.0)).note,
-            "Band · YouTube Music's closest match, maybe a different version"
+            "Band · youtube music's closest match, maybe a different version"
         );
     }
 
@@ -793,7 +793,7 @@ mod tests {
         let private = "WARNING: x\nERROR: [youtube] dQw4w9WgXcQ: Video unavailable. This video is private\n";
         assert_eq!(
             explain(private),
-            "Couldn't get this link: Video unavailable. This video is private"
+            "couldn't get this link: Video unavailable. This video is private"
         );
         assert_eq!(
             explain("ERROR: Unsupported URL: https://example.com/"),
@@ -803,12 +803,12 @@ mod tests {
         let missing = "ERROR: [generic] song: Unable to download webpage: HTTP Error 404: Not Found (caused by <HTTPError 404: Not Found>)";
         assert_eq!(
             explain(missing),
-            "Couldn't get this link: Unable to download webpage: HTTP Error 404: Not Found"
+            "couldn't get this link: Unable to download webpage: HTTP Error 404: Not Found"
         );
         let offline = "ERROR: [soundcloud] x: Unable to download JSON metadata: HTTPSConnection(host='api-v2.soundcloud.com', port=443): Failed to establish a new connection: [WinError 10013] An attempt (caused by TransportError(\"x\"))";
         assert_eq!(
             explain(offline),
-            "Couldn't reach the site. Check your internet connection."
+            "couldn't reach the site. check your internet connection."
         );
     }
 

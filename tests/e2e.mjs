@@ -6,8 +6,10 @@
 //   node tests/e2e.mjs [--exe <emo.exe>] play <file>
 //   node tests/e2e.mjs [--exe <emo.exe>] link <url>...
 //   node tests/e2e.mjs [--exe <emo.exe>] render <file> <speed> <reverb> [<out.mp3|out.wav>]
+//   node tests/e2e.mjs [--exe <emo.exe>] live [<seconds> [<speed>]]
 //
-// The default exe is the debug build. `link` also fails if a file is left in %TEMP%\emo.
+// The default exe is the debug build. `link` also fails if a file is left in %TEMP%\emo. `live`
+// needs the Spotify app playing a song.
 // `render` uses a second player in the page and calls export_audio directly, skipping
 // the save dialog.
 
@@ -79,7 +81,7 @@ const state = `({
   title: document.getElementById('title').textContent,
   subtitle: document.getElementById('subtitle').textContent,
   time: document.getElementById('time').textContent,
-  playing: document.body.classList.contains('playing'),
+  playing: document.getElementById('player').classList.contains('playing'),
 })`;
 
 async function waitFor(emo, expression, ms = 15000) {
@@ -171,6 +173,40 @@ const scenarios = {
       const left = filesIn(join(tmpdir(), 'emo'));
       check(left.length === 0, `no files left in %TEMP%\\emo (${left.length})`);
     }
+  },
+
+  // Opens the spotify tab at `speed` for `seconds`, reporting what it shows each second, then goes
+  // back to the song tab. Slowed down, emo should pause and rewind Spotify to stay within its lead,
+  // and join over the fades on the sound. Needs a Spotify app that plays; prints no song names.
+  async live(emo, [seconds = '8', speed = '1']) {
+    const liveState = `({
+      waiting: !document.getElementById('live-waiting').hidden,
+      now: !document.getElementById('live-now').hidden,
+      titled: document.getElementById('live-title').textContent !== '',
+      state: document.getElementById('live-state').textContent,
+      behind: document.getElementById('live-behind').textContent,
+      joins: document.getElementById('live').dataset.joins ?? '0/0',
+      error: document.getElementById('live-error').hidden ? '' : document.getElementById('live-error').textContent,
+    })`;
+    await setRange(emo, 'live-speed', Number(speed));
+    await emo.evaluate("document.getElementById('tab-spotify').click()");
+    let s = {};
+    let most = 0;
+    for (let i = 1; i <= Number(seconds); i++) {
+      await sleep(1000);
+      s = await emo.evaluate(liveState);
+      console.log(`  ${i}s`, JSON.stringify(s));
+      most = Math.max(most, parseFloat(s.behind) || 0);
+      if (s.error) break;
+    }
+    check(/^\d+\.\d s behind spotify$/.test(s.behind), `shows how far behind spotify: ${s.behind}`);
+    if (Number(speed) < 1) {
+      const [matched, all] = s.joins.split('/').map(Number);
+      check(all > 0 && matched === all, `every join matched on the sound: ${s.joins}`);
+      check(most < 8, `stays within its lead: at most ${most.toFixed(1)} s behind`);
+    }
+    await emo.evaluate("document.getElementById('tab-song').click()");
+    await sleep(1500);
   },
 
   async render(emo, [file, speed, reverb, out = '']) {
