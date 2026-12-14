@@ -1,6 +1,6 @@
 # Spotify mode
 
-**Status (2026-12-14):** all three phases built: the spotify tab plays Spotify slowed down with reverb, joining over Spotify's pause fades, in the two-tab lowercase window (`docs/live.md`). What's left is the playtest below.
+**Status (2026-12-14):** all three phases built and released in v0.2.1: the spotify tab plays Spotify slowed down with reverb, joining over Spotify's pause fades, in the two-tab lowercase window (`docs/live.md`). What's left is the playtest below.
 
 emo plays the sound of the Spotify desktop app with its own speed and reverb, live. Measurements behind this plan: [docs/research/spotify-capture](../../research/spotify-capture/spotify-capture.md).
 
@@ -69,6 +69,7 @@ Slowed, emo plays less song per second than Spotify produces, so its saved sound
 
 ## Open
 
+- The owner: an instant volume in the spotify tab ("it should be instant if possible", 2026-12-14). Spotify's own slider acts on the sound before emo captures it, so slowed down it's heard as late as emo's lead; Spotify exposes no way to read the slider (no accessibility tree, no live settings file, no volume in its media session), so emo can't jump ahead when it moves. emo's own slider in the tab, applied as emo plays, would be instant.
 - The owner: whether the song tab's volume sits beside the title (built that way) or in a full row under speed and reverb.
 - The owner: whether opening or dropping a file also plays at once.
 - A playtest by the owner, slowed down: a skip, a seek and a pause in Spotify's own window; a song change; Spotify's crossfade setting; Spotify Free's ads, if the owner has a free account to try; whether the joins are heard.
