@@ -1,6 +1,6 @@
 # emo
 
-**Status (2026-12-14):** nothing built yet; phase 1 starting.
+**Status (2026-12-14):** phases 1 to 3 built (the window, temp folders, kill-on-close jobs, the private repo, opening files, playback, Speed and Reverb); phase 4 next.
 
 emo is a Windows desktop app that slows down or speeds up a song and adds reverb. The song comes from a local file or a link, and anyone can download emo from the repo's GitHub Releases.
 
@@ -42,7 +42,8 @@ emo is a Windows desktop app that slows down or speeds up a song and adds reverb
 
 ## Open
 
-- Me: phases 1 to 6.
+- Me: phases 4 to 6.
+- Owner: ALAC and AIFF files don't load (WebView2 can't decode them). Supporting them would need a decoder in emo; left out unless the owner wants it.
 - Me, phase 4: time a YouTube fetch with QuickJS; if it is too slow, bring the owner Deno as the alternative.
 - Me, phase 4: check whether Apple Music and Deezer links can be matched the way Spotify is, and report which work.
 - Me, phase 6: install the v0.1.0 build on the owner's PC, then publish the release and make the repo public.

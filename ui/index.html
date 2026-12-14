@@ -3,8 +3,66 @@
   <head>
     <meta charset="utf-8" />
     <title>emo</title>
+    <link rel="stylesheet" href="style.css" />
+    <script type="module" src="main.js"></script>
   </head>
-  <body style="background: #121016; color: #eee; font-family: system-ui">
-    <p>emo</p>
+  <body>
+    <main>
+      <h1 class="logo">emo</h1>
+
+      <form id="link-form" class="link">
+        <input id="link" type="text" placeholder="Paste a YouTube, SoundCloud or Spotify link" autocomplete="off" spellcheck="false" />
+        <button type="submit">Load</button>
+      </form>
+
+      <label class="drop">
+        <input id="file" type="file" accept="audio/*,video/*" hidden />
+        <span>Drop a song here or <u>open a file</u></span>
+      </label>
+
+      <div id="status" class="status" hidden>
+        <div class="status-row">
+          <span id="status-text"></span>
+          <button id="cancel" type="button" class="text-button" hidden>Cancel</button>
+        </div>
+        <div class="bar"><div id="status-bar"></div></div>
+      </div>
+
+      <section id="player" class="player" hidden>
+        <div class="song">
+          <div id="title" class="title"></div>
+          <div id="subtitle" class="subtitle"></div>
+        </div>
+
+        <div class="transport">
+          <button id="play" type="button" class="play" aria-label="Play">
+            <svg viewBox="0 0 24 24" class="icon-play"><path d="M8 5.5v13l10.5-6.5z" /></svg>
+            <svg viewBox="0 0 24 24" class="icon-pause"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z" /></svg>
+          </button>
+          <input id="seek" type="range" min="0" max="1" step="any" value="0" aria-label="Position" />
+          <span id="time" class="time">0:00 / 0:00</span>
+        </div>
+
+        <label class="slider">
+          <span class="slider-name">Speed</span>
+          <output id="speed-out">1.00×</output>
+          <input id="speed" type="range" step="0.01" value="1" title="Double-click to reset" />
+        </label>
+
+        <label class="slider">
+          <span class="slider-name">Reverb</span>
+          <output id="reverb-out">0%</output>
+          <input id="reverb" type="range" min="0" max="1" step="0.01" value="0" title="Double-click to reset" />
+        </label>
+
+        <div class="export">
+          <select id="format" aria-label="Format">
+            <option value="mp3">MP3</option>
+            <option value="wav">WAV</option>
+          </select>
+          <button id="export" type="button">Export</button>
+        </div>
+      </section>
+    </main>
   </body>
 </html>
