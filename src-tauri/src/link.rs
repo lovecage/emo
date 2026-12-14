@@ -119,9 +119,9 @@ fn fetch_audio(fetch: &Fetch, url: &str, status: &mut dyn FnMut(&str, Option<f64
     if !(url.starts_with("https://") || url.starts_with("http://")) {
         return Err("Paste a link that starts with https://".into());
     }
-    tools::ensure(&fetch.job, status)?;
     let dir = temp::new_dir().map_err(|e| format!("Couldn't make a temp folder: {e}"))?;
-    let mut result = attempt(fetch, url, &dir, status);
+    let mut result =
+        tools::ensure(&fetch.job, &dir, needs_youtube(url), status).and_then(|()| attempt(fetch, url, &dir, status));
     if result.is_err() && !fetch.cancelled() && tools::update_due_after_failure() {
         status("Updating yt-dlp and trying again…", None);
         if tools::update_now() {
@@ -316,6 +316,14 @@ impl Locked {
     }
 }
 
+/// YouTube links, and the locked services, which are matched on YouTube Music: these need
+/// yt-dlp's JavaScript runtime.
+fn needs_youtube(url: &str) -> bool {
+    let host = host(url).to_ascii_lowercase();
+    let on = |domain: &str| host == domain || host.ends_with(&format!(".{domain}"));
+    on("youtube.com") || on("youtu.be") || on("youtube-nocookie.com") || Locked::of(url).is_some()
+}
+
 fn host(url: &str) -> &str {
     let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
     rest.split(['/', '?', '#']).next().unwrap_or("")
@@ -432,7 +440,7 @@ fn curl(fetch: &Fetch, url: &str, extra: &[&str]) -> Result<String, String> {
     let child = fetch
         .job
         .spawn(
-            Command::new("curl.exe")
+            Command::new(tools::system32("curl.exe"))
                 .args([
                     "--silent",
                     "--show-error",
@@ -675,6 +683,16 @@ mod tests {
         assert_eq!(Locked::of("https://www.youtube.com/watch?v=x&list=spotify.com"), None);
         assert_eq!(Locked::of("https://soundcloud.com/spotify.com"), None);
         assert_eq!(Locked::of("https://notspotify.com/track/1"), None);
+    }
+
+    #[test]
+    fn knows_which_links_need_youtube() {
+        assert!(needs_youtube("https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
+        assert!(needs_youtube("https://youtu.be/dQw4w9WgXcQ"));
+        assert!(needs_youtube("https://music.youtube.com/watch?v=x"));
+        assert!(needs_youtube("https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT"));
+        assert!(!needs_youtube("https://benprunty.bandcamp.com/track/lanius-battle"));
+        assert!(!needs_youtube("https://soundcloud.com/x/youtube.com"));
     }
 
     #[test]

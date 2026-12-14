@@ -19,15 +19,15 @@ emo is a Windows desktop app that slows down or speeds up a song and adds reverb
 
 **Links:** yt-dlp downloads the original audio stream (no conversion). Spotify, whose audio is DRM-locked, is matched instead: emo reads the track page's `og:title`, `music:musician_description` and `music:duration` tags, searches YouTube Music's Songs section through yt-dlp (`music.youtube.com/search?q=…#songs`), and picks the result closest in length. Rust reads pages with Windows' `curl.exe`.
 
-**No leftovers:** each fetch downloads into `%TEMP%\emo\<pid>\<n>\`, and emo deletes that folder as soon as it has read the file. yt-dlp's own temp files (its PyInstaller unpack folder, QuickJS script files) go there too, through its `TEMP` and `TMP`. A job object with kill-on-close ties every child process to emo. Startup and exit delete the folders of emo processes that are no longer running.
+**No leftovers:** each fetch downloads into `%TEMP%\emo\<pid>\<n>\`, and emo deletes that folder as soon as it has read the file. yt-dlp's own temp files (its PyInstaller unpack folder, its JavaScript runtime's scripts) go there too, through its `TEMP` and `TMP`. A job object with kill-on-close ties every child process to emo. Startup and exit delete the folders of emo processes that are no longer running.
 
-**Tools on users' PCs:** emo fetches `yt-dlp.exe` and QuickJS-NG's `qjs.exe` into its local data folder on the first pasted link, and updates yt-dlp at most once a day. yt-dlp prefers Deno or Node when the user has one. MP3 export uses LAME compiled into emo.exe (`mp3lame-encoder`). emo writes WAV files itself.
+**Tools on users' PCs:** emo fetches `yt-dlp.exe` into its local data folder on the first pasted link, and updates it at most once a day. For a link that needs YouTube on a PC with no Node or Deno, emo fetches Deno as well. MP3 export uses LAME compiled into emo.exe (`mp3lame-encoder`). emo writes WAV files itself.
 
 ### The five choices (owner picked the recommended option of each, 2026-12-14)
 
 1. **Speed change: built-in `playbackRate`.** *Pros:* no extra code, least CPU. *Cons:* Chromium's linear interpolation dulls the top octave slightly (calculated, not measured: about −1 dB at 10 kHz, −3 dB at 15 kHz, −4 dB at 18 kHz at 48 kHz output) and leaves faint aliasing above ~19 kHz when sped up. Rejected: an own windowed-sinc resampler in an AudioWorklet (*Pros:* full treble, no artifacts; *Cons:* about 80 lines, a little CPU).
 2. **No keep-pitch switch.** *Pros:* no library; the slider does what slowed and sped-up songs do. *Cons:* no slower version in the original key. Rejected: signalsmith-stretch (*Pros:* keeps the key; *Cons:* a library, watery artifacts at big changes).
-3. **JavaScript runtime for YouTube: QuickJS-NG, with Deno or Node used first when installed.** *Pros:* `qjs.exe` is 1.9 MB. *Cons:* QuickJS speed unmeasured (phase 4 times it); yt-dlp's wiki lists no access limits for it. Rejected: always Deno (*Pros:* fast, sandboxed; *Cons:* a 44 MB zip on each user's first YouTube link).
+3. **JavaScript runtime for YouTube: Deno, fetched only when the PC has no Node or Deno.** This was first QuickJS-NG. The owner switched to Deno on 2026-12-14 ("do what is best"), after QuickJS measured 12.5 s per YouTube link against Node's 3.5 s and Deno's 4.3–4.7 s. *Pros:* fast, and YouTube's script gets no file or network access. *Cons:* a 44 MB download, 97 MB on disk. Rejected: QuickJS-NG (*Pros:* 1.9 MB; *Cons:* about 9 s slower on every link).
 4. **Windows only.** *Pros:* every release is tested on the owner's PC; the job object covers every user. *Cons:* no Mac or Linux users. Rejected: all three systems (*Cons:* untested builds, different audio decoders, per-system crash cleanup).
 5. **MIT licence.** *Pros:* others may use and rebuild emo, which LAME's LGPL needs. *Cons:* anyone can ship their own version. Rejected: no licence (conflicts with LAME's LGPL).
 
@@ -42,10 +42,8 @@ emo is a Windows desktop app that slows down or speeds up a song and adds reverb
 
 ## Open
 
-- Owner: two commits (phase 1 and phase 4) hold details of the development PC: its Windows user folder and the name of a firewall rule. The current files no longer do. Rewrite the history and force-push `main` and the `v0.1.0` tag, or make the repo public as it is.
-- Me, after that call: publish the v0.1.0 draft release and make the repo public.
-- Owner: whether GitHub Actions should cache compiled Rust packages (`Swatinem/rust-cache`, a third-party action) to make later release builds faster.
-- Owner: ALAC and AIFF files don't load (WebView2 can't decode them). Supporting them would need a decoder in emo; left out unless the owner wants it.
-- Owner: QuickJS made opening a YouTube link take 12.5 s against Node's 3.5 s (`docs/links.md`, *Helpers*). Keep QuickJS (1.9 MB), or switch to Deno (a 44 MB zip), for users without Node or Deno.
-- Owner: SoundCloud is untested, because a firewall rule on the development PC blocks its API (`docs/links.md`, *Measured*).
-- Me, phase 6: install the v0.1.0 build on the owner's PC, then publish the release and make the repo public.
+- Me (the owner's "do what is best", 2026-12-14):
+  - rewrite the history so no commit holds details of the development PC, and force-push `main`;
+  - rebuild v0.1.0 from the rewritten history, check it on the owner's PC, publish it and make the repo public.
+
+  No build cache: it only saves build time, and it adds third-party code to the pipeline that builds what users download.

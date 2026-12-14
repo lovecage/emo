@@ -25,11 +25,9 @@ Spotify, Apple Music and Deezer don't allow downloads, so for their links emo pl
 ## What emo keeps on your PC
 
 - **Songs: nothing.** A link's audio is downloaded into a temporary folder (`%TEMP%\emo`), read into memory, and the folder is deleted straight away. If emo crashes, its next start deletes what was left.
-- **Helpers:** the first time you paste a link, emo downloads two programs from GitHub into `%LOCALAPPDATA%\app.emo\bin`:
-  - yt-dlp, the downloader, about 24 MB;
-  - QuickJS, 1.9 MB, which yt-dlp needs for YouTube.
-
-  emo updates yt-dlp at most once a day. If Deno or Node.js is installed, yt-dlp uses it instead of QuickJS, and YouTube links open faster.
+- **Helpers:** emo downloads its helpers from GitHub into `%LOCALAPPDATA%\app.emo\bin`:
+  - yt-dlp, the downloader, about 24 MB, the first time you paste a link. emo updates it at most once a day.
+  - Deno, which yt-dlp needs for YouTube, the first time you paste a YouTube, Spotify, Apple Music or Deezer link. It's a 44 MB download and 97 MB on disk. emo skips it if Node.js 22 or later, or Deno, is already installed.
 - **Other data:** `%LOCALAPPDATA%\app.emo` also holds yt-dlp's cache and the window's browser data.
 
 emo has no account, ads or tracking. It connects only to:
@@ -66,4 +64,4 @@ Pushing a `v*` tag builds the installer and `emo_windows_x64.exe` on GitHub Acti
 
 ## Licence
 
-emo is [MIT](LICENSE). It includes [LAME](https://lame.sourceforge.io) (LGPL-3.0) through [mp3lame-encoder](https://github.com/DoumanAsh/mp3lame-encoder), and it downloads [yt-dlp](https://github.com/yt-dlp/yt-dlp) (Unlicense) and [QuickJS-NG](https://github.com/quickjs-ng/quickjs) (MIT).
+emo is [MIT](LICENSE). It includes [LAME](https://lame.sourceforge.io) (LGPL-3.0) through [mp3lame-encoder](https://github.com/DoumanAsh/mp3lame-encoder), and it downloads [yt-dlp](https://github.com/yt-dlp/yt-dlp) (Unlicense) and [Deno](https://github.com/denoland/deno) (MIT).

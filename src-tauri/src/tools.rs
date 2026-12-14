@@ -1,6 +1,6 @@
 //! The helper programs emo fetches the first time someone pastes a link: yt-dlp, and
-//! QuickJS-NG's qjs, the JavaScript runtime yt-dlp needs for YouTube. They live in
-//! `%LOCALAPPDATA%\app.emo\bin\`.
+//! Deno, the JavaScript runtime yt-dlp needs for YouTube, when the PC has no Node or Deno
+//! of its own. They live in `%LOCALAPPDATA%\app.emo\bin\`.
 
 use std::fs;
 use std::io::Read;
@@ -12,7 +12,10 @@ use std::time::{Duration, SystemTime};
 use crate::temp::{self, Job};
 
 const YT_DLP_URL: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe";
-const QJS_URL: &str = "https://github.com/quickjs-ng/quickjs/releases/download/v0.18.0/qjs-windows-x86_64.exe";
+const DENO_URL: &str = "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip";
+/// The oldest Node and Deno yt-dlp supports (its EJS wiki page, read 2026-12-14).
+const NODE_MIN: (u32, u32) = (22, 0);
+const DENO_MIN: (u32, u32) = (2, 3);
 /// How old yt-dlp's last update check may get before startup checks again. YouTube
 /// changes break old yt-dlp versions every few weeks.
 const UPDATE_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -40,8 +43,15 @@ pub fn in_use() -> RwLockReadGuard<'static, ()> {
     LOCK.read().unwrap_or_else(|e| e.into_inner())
 }
 
-/// yt-dlp with emo's settings. Its temp files (PyInstaller's unpack folder, QuickJS's
-/// script files) go to `dir`, which emo deletes after the fetch.
+/// A program in Windows' own System32 folder, so a different curl or tar earlier on the
+/// PATH is never picked up.
+pub fn system32(name: &str) -> PathBuf {
+    let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+    Path::new(&windows).join("System32").join(name)
+}
+
+/// yt-dlp with emo's settings. Its temp files (PyInstaller's unpack folder, the JavaScript
+/// runtime's scripts) go to `dir`, which emo deletes after the fetch.
 pub fn yt_dlp(dir: &Path) -> Command {
     let mut command = Command::new(bin("yt-dlp.exe"));
     command
@@ -52,17 +62,24 @@ pub fn yt_dlp(dir: &Path) -> Command {
         .env("PYTHONIOENCODING", "utf-8")
         .stdin(Stdio::null())
         .args(["--ignore-config", "--no-warnings"])
-        // yt-dlp picks the first runtime it finds, in its own order: Deno, Node, QuickJS.
-        .args(["--js-runtimes", "node", "--js-runtimes"])
-        .arg(format!("quickjs:{}", bin("qjs.exe").display()))
+        // yt-dlp uses the first runtime it finds, in its own order: Deno (a Deno on the
+        // PATH, or emo's), then Node.
+        .args(["--js-runtimes", "node"])
         .arg("--cache-dir")
         .arg(data().join("cache"));
+    if bin("deno.exe").exists() {
+        command
+            .arg("--js-runtimes")
+            .arg(format!("deno:{}", bin("deno.exe").display()));
+    }
     command
 }
 
-/// Downloads whichever helper is missing.
-pub fn ensure(job: &Job, status: &mut dyn FnMut(&str, Option<f64>)) -> Result<(), String> {
-    if bin("yt-dlp.exe").exists() && bin("qjs.exe").exists() {
+/// Downloads whichever helper is missing. Deno is fetched only for links that need
+/// YouTube, and only when the PC has no Node or Deno that yt-dlp supports.
+pub fn ensure(job: &Job, dir: &Path, youtube: bool, status: &mut dyn FnMut(&str, Option<f64>)) -> Result<(), String> {
+    let deno_needed = || youtube && !bin("deno.exe").exists() && !runtime_on_path(job);
+    if bin("yt-dlp.exe").exists() && !deno_needed() {
         return Ok(());
     }
     let _installing = LOCK.write().unwrap_or_else(|e| e.into_inner());
@@ -73,25 +90,88 @@ pub fn ensure(job: &Job, status: &mut dyn FnMut(&str, Option<f64>)) -> Result<()
         })?;
         mark_checked();
     }
-    if !bin("qjs.exe").exists() {
-        download(job, QJS_URL, &bin("qjs.exe"), &mut |progress| {
+    if deno_needed() {
+        let zip = dir.join("deno.zip");
+        download(job, DENO_URL, &zip, &mut |progress| {
             status(
-                "Getting QuickJS, which yt-dlp needs for YouTube (only the first time)…",
+                "Getting Deno, which yt-dlp needs for YouTube (only the first time)…",
                 progress,
             )
         })?;
+        unzip_deno(job, &zip)?;
     }
     Ok(())
+}
+
+static RUNTIME_ON_PATH: OnceLock<bool> = OnceLock::new();
+
+/// Whether the PATH has a Node or Deno new enough for yt-dlp. Checked once per run.
+fn runtime_on_path(job: &Job) -> bool {
+    *RUNTIME_ON_PATH.get_or_init(|| {
+        let version = |program: &str| {
+            let child = job
+                .spawn(
+                    Command::new(program)
+                        .arg("--version")
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::null()),
+                )
+                .ok()?;
+            let output = child.wait_with_output().ok()?;
+            output
+                .status
+                .success()
+                .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+        };
+        let node = version("node").and_then(|text| major_minor(text.trim().trim_start_matches('v')));
+        let deno = version("deno").and_then(|text| text.split_whitespace().nth(1).and_then(major_minor));
+        node.is_some_and(|v| v >= NODE_MIN) || deno.is_some_and(|v| v >= DENO_MIN)
+    })
+}
+
+/// "24.18.0" → (24, 18).
+fn major_minor(version: &str) -> Option<(u32, u32)> {
+    let mut parts = version.split('.');
+    Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
+}
+
+/// Unpacks deno.exe with Windows' tar into a side folder first, so a broken unpack never
+/// takes deno.exe's place.
+fn unzip_deno(job: &Job, zip: &Path) -> Result<(), String> {
+    let unpacked = part_of(&bin("deno"));
+    let _ = fs::remove_dir_all(&unpacked);
+    fs::create_dir_all(&unpacked).map_err(|e| format!("Couldn't unpack Deno: {e}"))?;
+    let ok = job
+        .spawn(
+            Command::new(system32("tar.exe"))
+                .arg("-xf")
+                .arg(zip)
+                .arg("-C")
+                .arg(&unpacked)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null()),
+        )
+        .and_then(|mut child| child.wait())
+        .is_ok_and(|status| status.success());
+    let moved = if ok {
+        fs::rename(unpacked.join("deno.exe"), bin("deno.exe")).map_err(|e| format!("Couldn't unpack Deno: {e}"))
+    } else {
+        Err("Couldn't unpack Deno.".into())
+    };
+    let _ = fs::remove_dir_all(&unpacked);
+    moved
 }
 
 /// Downloads `url` with Windows' curl into `to`, through a `.part` file so a broken
 /// download never takes the program's place.
 fn download(job: &Job, url: &str, to: &Path, progress: &mut dyn FnMut(Option<f64>)) -> Result<(), String> {
-    let part = to.with_extension("part");
+    let part = part_of(to);
     progress(Some(0.0));
     let mut child = job
         .spawn(
-            Command::new("curl.exe")
+            Command::new(system32("curl.exe"))
                 .args([
                     "--location",
                     "--fail",
@@ -187,8 +267,35 @@ fn mark_checked() {
 /// At startup, in the background: updates yt-dlp if it's installed and wasn't checked
 /// in the last `UPDATE_EVERY`.
 pub fn update_at_startup() {
+    sweep_parts();
     if bin("yt-dlp.exe").exists() && !checked_within(UPDATE_EVERY) {
         update();
+    }
+}
+
+/// `<path>.<pid>.part`: where this process writes a helper before it takes its place. The
+/// process id keeps two emo windows fetching at once from writing the same file.
+fn part_of(path: &Path) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{}.part", std::process::id()));
+    path.with_file_name(name)
+}
+
+/// Deletes the `.part` files and folders in `bin` whose emo process is gone (a crash in
+/// the middle of fetching a helper).
+fn sweep_parts() {
+    let Ok(entries) = fs::read_dir(data().join("bin")) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Some(stem) = name.strip_suffix(".part") else {
+            continue;
+        };
+        let pid = stem.rsplit('.').next().and_then(|pid| pid.parse().ok());
+        if !pid.is_some_and(temp::is_running) {
+            let _ = fs::remove_dir_all(entry.path()).or_else(|_| fs::remove_file(entry.path()));
+        }
     }
 }
 
@@ -203,7 +310,31 @@ pub fn update_now() -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::last_percent;
+    use super::{last_percent, major_minor, part_of, system32, DENO_MIN, NODE_MIN};
+
+    #[test]
+    fn names_part_files_per_process() {
+        let part = part_of(std::path::Path::new("C:\\bin\\yt-dlp.exe"));
+        assert_eq!(
+            part.to_str().unwrap(),
+            format!("C:\\bin\\yt-dlp.exe.{}.part", std::process::id())
+        );
+    }
+
+    #[test]
+    fn reads_runtime_versions() {
+        assert_eq!(major_minor("24.18.0"), Some((24, 18)));
+        assert_eq!(major_minor("2.9.9"), Some((2, 9)));
+        assert_eq!(major_minor("garbage"), None);
+        assert!((24, 18) >= NODE_MIN && (18, 20) < NODE_MIN);
+        assert!((2, 9) >= DENO_MIN && (2, 2) < DENO_MIN && (1, 46) < DENO_MIN);
+    }
+
+    #[test]
+    fn finds_windows_own_programs() {
+        assert!(system32("curl.exe").exists());
+        assert!(system32("tar.exe").exists());
+    }
 
     #[test]
     fn reads_curls_progress_bar() {

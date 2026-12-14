@@ -79,7 +79,7 @@ fn sweep_in(root: &Path) {
     let _ = fs::remove_dir(root);
 }
 
-fn is_running(pid: u32) -> bool {
+pub fn is_running(pid: u32) -> bool {
     unsafe {
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if process.is_null() {

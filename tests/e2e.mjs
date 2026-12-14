@@ -12,7 +12,7 @@
 // the save dialog.
 
 import { spawn } from 'node:child_process';
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -28,9 +28,17 @@ if (args[0] === '--exe') {
 }
 const [scenario, ...rest] = args;
 
+// Its own browser data folder: an emo window that is already open would otherwise share
+// its browser process with the test's emo, and that process has no debugging port.
+const browserData = join(tmpdir(), 'emo-e2e-webview');
+
 async function start() {
   const emo = spawn(exe, [], {
-    env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT}` },
+    env: {
+      ...process.env,
+      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT}`,
+      WEBVIEW2_USER_DATA_FOLDER: browserData,
+    },
     stdio: 'ignore',
   });
   let page;
@@ -203,5 +211,14 @@ try {
   await scenarios[scenario](emo, rest);
 } finally {
   emo.stop();
+  // The browser processes close a moment after emo does.
+  for (let i = 0; i < 20; i++) {
+    try {
+      rmSync(browserData, { recursive: true, force: true });
+      break;
+    } catch {
+      await sleep(250);
+    }
+  }
 }
 process.exit(failed ? 1 : 0);

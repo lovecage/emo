@@ -39,10 +39,22 @@ For "Rick Astley Never Gonna Give You Up", the second result was a parody. After
 
 ## Helpers
 
-- emo downloads `yt-dlp.exe` (latest release) and QuickJS-NG's `qjs.exe` (pinned in `QJS_URL`) with Windows' `curl.exe` into `%LOCALAPPDATA%\app.emo\bin\`. Each goes through a `.part` file, so a broken download never takes the program's place.
-- yt-dlp needs a JavaScript runtime for YouTube. emo enables Node and QuickJS, and yt-dlp uses the first one present, in its own order: Deno, Node, QuickJS.
-  - Measured on 2026-12-14, opening a YouTube link took 3.5 s with Node and 12.5 s with QuickJS, warm cache or not.
-  - Without any runtime it took 2.1 s, with a warning that this mode is deprecated and can miss formats.
+- `tools::ensure` downloads `yt-dlp.exe` (latest release) into `%LOCALAPPDATA%\app.emo\bin\` on the first link.
+- yt-dlp needs a JavaScript runtime for YouTube. Some links need one: YouTube itself, and the locked services, which are matched on YouTube Music (`needs_youtube`). For those, emo fetches Deno (`DENO_URL`, the latest Windows zip) if the PATH has no Node of `NODE_MIN` or later and no Deno of `DENO_MIN` or later. `runtime_on_path` checks the PATH once per run.
+  - The zip goes into the fetch's temp folder. Windows' `tar` unpacks `deno.exe` into `bin`.
+  - On 2026-12-14 the zip was 44 MB and `deno.exe` 97 MB.
+- yt-dlp gets `--js-runtimes node`, plus `deno:<path>` once emo has its own Deno. yt-dlp uses the first runtime present, in its own order: Deno, then Node.
+- The owner chose Deno over QuickJS-NG on 2026-12-14, after these timings of yt-dlp opening a YouTube link, warm cache or not:
+
+  | Runtime | Time |
+  |---|---|
+  | Node | 3.5 s |
+  | emo's Deno | 4.3–4.7 s |
+  | QuickJS-NG 0.18.0 | 12.5 s |
+  | No runtime | 2.1 s, with a warning that this mode is deprecated and can miss formats |
+
+- Each helper is written as `<name>.<pid>.part` first (`part_of`), so a broken download never takes the program's place, and two emo windows fetching at once never write the same file. At startup, `sweep_parts` deletes the `.part` files and folders whose process is gone.
+- `curl` and `tar` are run from Windows' System32 (`tools::system32`), so a different copy earlier on the PATH is never used.
 - yt-dlp's cache is `%LOCALAPPDATA%\app.emo\cache\`.
 - Updates:
   - At startup, in the background, `yt-dlp -U` runs if `bin\yt-dlp.checked` is older than `UPDATE_EVERY`.
@@ -52,6 +64,7 @@ For "Rick Astley Never Gonna Give You Up", the second result was a parody. After
 
 ## Measured on 2026-12-14
 
-- From a clean install, a YouTube link took 11.6 s. Fetching both helpers took about 1.3 s of that.
+- From a clean install with Node on the PATH, a YouTube link took 11.6 s. Fetching yt-dlp took under a second of that.
+- With no Node or Deno on the PATH, the first YouTube link took 13.2 s, of which 1.8 s was fetching and unpacking Deno. Later links took 11 to 13 s.
 - Spotify, Apple Music and Deezer links took 10 to 12 s. Bandcamp took 8.7 s.
 - SoundCloud couldn't be tested on the development PC. An outbound firewall rule there blocks the CloudFront addresses that `api-v2.soundcloud.com` resolves to, and plain `curl` fails the same way.
