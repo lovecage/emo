@@ -63,11 +63,12 @@ unsafe impl Send for Ring {}
 
 impl Ring {
     /// Makes the buffer and posts it to the page, on the main thread, where WebView2's calls go.
-    pub fn share(webview: &Webview) -> Result<Ring, String> {
+    /// `session`: the page's number for this start of Spotify mode, so it takes only this buffer.
+    pub fn share(webview: &Webview, session: u32) -> Result<Ring, String> {
         let (sent, made) = channel();
         webview
             .with_webview(move |platform| {
-                let _ = sent.send(unsafe { make(platform) }.map_err(|e| e.to_string()));
+                let _ = sent.send(unsafe { make(platform, session) }.map_err(|e| e.to_string()));
             })
             .map_err(|e| e.to_string())?;
         // From the main thread, `with_webview` has already run it.
@@ -126,14 +127,14 @@ impl Ring {
 }
 
 /// Creates the buffer, keeps it in `SHARED` and posts it to the page. Returns its address.
-unsafe fn make(platform: PlatformWebview) -> windows::core::Result<usize> {
+unsafe fn make(platform: PlatformWebview, session: u32) -> windows::core::Result<usize> {
     unsafe {
         let environment: ICoreWebView2Environment12 = platform.environment().cast()?;
         let buffer = environment.CreateSharedBuffer((SLOTS * 8 + RING_FRAMES * 2 * 4) as u64)?;
         let mut base = std::ptr::null_mut();
         buffer.Buffer(&mut base)?;
         let webview: ICoreWebView2_17 = platform.controller().CoreWebView2()?.cast()?;
-        let data: Vec<u16> = format!("{{\"frames\":{RING_FRAMES}}}")
+        let data: Vec<u16> = format!("{{\"frames\":{RING_FRAMES},\"session\":{session}}}")
             .encode_utf16()
             .chain([0])
             .collect();

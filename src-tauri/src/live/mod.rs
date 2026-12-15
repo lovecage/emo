@@ -134,17 +134,19 @@ pub fn restore_left_over(app_data: &Path) {
     mixer::restore_left_over(app_data.join(mixer::LEVEL_FILE));
 }
 
-/// Starts Spotify mode. Returns `LIVE_LEAD_MAX`, for the window's "behind" bar.
+/// Starts Spotify mode. `session`: the window's number for this start, which the shared buffer
+/// carries (ring.rs). Returns `LIVE_LEAD_MAX`, for the window's "behind" bar.
 #[tauri::command]
 pub fn live_start(
     app: AppHandle,
     webview: Webview,
     live: State<'_, Live>,
     sample_rate: u32,
+    session: u32,
     on_event: Channel<Event>,
 ) -> Result<f64, String> {
     stop(&live);
-    let ring = ring::Ring::share(&webview)?;
+    let ring = ring::Ring::share(&webview, session)?;
     let file = app
         .path()
         .app_local_data_dir()

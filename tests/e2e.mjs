@@ -278,8 +278,6 @@ const scenarios = {
   // emo. At 1× emo never pauses Spotify, and the guard puts Spotify's level back. Needs a Spotify
   // app that plays.
   async hold(emo) {
-    await emo.evaluate("document.getElementById('tab-spotify').click()");
-    await waitFor(emo, "document.getElementById('live-state').textContent === 'playing from spotify'");
     // Notes each stretch of sound sent to the worklet, with when.
     await emo.evaluate(`{
       window.sent = [];
@@ -289,6 +287,14 @@ const scenarios = {
         return post.call(this, message, ...rest);
       };
     }`);
+    await emo.evaluate("document.getElementById('tab-spotify').click()");
+    // The page's text says "playing from spotify" before Spotify reports anything: wait for its
+    // report, and for sound.
+    try {
+      await waitFor(emo, "!document.getElementById('live-now').hidden && document.getElementById('live-state').textContent === 'playing from spotify' && window.sent.length > 0", 5000);
+    } catch {
+      throw new Error('no sound came in: is Spotify playing?');
+    }
     await sleep(3000);
     const pressed = await emo.evaluate('performance.now()');
     execFileSync('powershell', ['-NoProfile', '-Command', pressCloseScript(emo.pid)]);

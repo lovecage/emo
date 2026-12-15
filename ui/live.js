@@ -26,13 +26,17 @@ const SLOTS = 8;
  * @typedef {{ buffer: ArrayBuffer, counters: Float64Array, samples: Float32Array, frames: number }} Ring
  */
 
-/** Resolves with the next shared buffer Rust posts, or never; `cancel` stops listening. */
-function nextRing() {
+/**
+ * Resolves with the shared buffer Rust posts for `session`, or never; `cancel` stops listening.
+ * @param {number} session
+ */
+function nextRing(session) {
   /** @type {(event: any) => void} */
   let received = () => {};
   /** @type {Promise<Ring>} */
   const ring = new Promise((resolve) => {
     received = (event) => {
+      if (event.additionalData.session !== session) return; // an earlier start's
       webview.removeEventListener('sharedbufferreceived', received);
       const buffer = event.getBuffer();
       resolve({
@@ -59,6 +63,7 @@ export class LiveSound {
     this.node = null;
     /** @type {Ring | null} */
     this.ring = null;
+    this.sessions = 0; // starts so far, which number the shared buffers
     this.taken = 0; // frames copied out of the ring
     this.clears = 0; // jumps seen in the ring
     this.pushed = 0; // frames sent to the worklet
@@ -92,9 +97,10 @@ export class LiveSound {
     const events = new Channel();
     events.onmessage = onEvent;
     // Rust posts the buffer during live_start, so the page listens first.
-    const next = nextRing();
+    const session = ++this.sessions;
+    const next = nextRing(session);
     try {
-      this.leadMax = await invoke('live_start', { sampleRate: this.ctx.sampleRate, onEvent: events });
+      this.leadMax = await invoke('live_start', { sampleRate: this.ctx.sampleRate, session, onEvent: events });
     } catch (error) {
       next.cancel();
       throw error;
