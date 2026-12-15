@@ -10,7 +10,7 @@ const { invoke, Channel } = /** @type {any} */ (window).__TAURI__.core;
 const AHEAD = 0.15; // seconds of sound the worklet keeps ready
 
 /**
- * @typedef {{ kind: 'waiting' } | { kind: 'song', title: string, artist: string, playing: boolean } | { kind: 'jump' } | { kind: 'joined', how: 'matched' | 'silent' | 'timed' | 'plain', score: number | null, fresh: boolean } | { kind: 'error', text: string }} LiveEvent
+ * @typedef {{ kind: 'waiting' } | { kind: 'song', title: string, artist: string, playing: boolean } | { kind: 'jump', off: number, position: number, left: number, age: number, paused: boolean } | { kind: 'joined', how: 'matched' | 'silent' | 'timed' | 'plain', score: number | null, fresh: boolean } | { kind: 'error', text: string }} LiveEvent
  */
 
 export class LiveSound {

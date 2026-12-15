@@ -71,4 +71,6 @@ Slowed, emo plays less song per second than Spotify produces, so its saved sound
 ## Open
 
 - The owner: whether the song tab's volume sits beside the title (built that way) or in a full row under speed and reverb.
+- The owner hears jumps in the song at about 0.8×, a skip of a few seconds or a short hiccup (reported 2026-12-15). The cause isn't known yet: a false `Event::Jump` (it drops up to `LIVE_LEAD_MAX` held) or a join made by timing. `node tests/e2e.mjs live 600 0.8` with Spotify playing a playlist prints each jump and join with what emo saw.
+- Holding a title-bar button (close, and likely minimize and maximize) cuts the spotify tab's sound after `AHEAD`: Windows' button loop holds emo's main thread, and every `live_take` goes through it (measured with a posted press, 2026-12-15). The proposed fix, waiting for the owner's go: the worker writes the sound into a WebView2 shared buffer that the page reads, so the sound no longer goes through the main thread.
 - A playtest by the owner, slowed down: a skip, a seek and a pause in Spotify's own window; a song change; Spotify's crossfade setting; Spotify Free's ads, if the owner has a free account to try; whether the joins are heard.

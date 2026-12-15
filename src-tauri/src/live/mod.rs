@@ -85,7 +85,7 @@ pub enum Event {
         playing: bool,
     },
     /// The user moved Spotify elsewhere: the window drops the sound it holds.
-    Jump,
+    Jump(Moved),
     /// A join over Spotify's pause fades, `how`: "matched" on the sound, "silent" (silence before the
     /// cut), "timed" (no match good enough) or "plain" (no rewind). `score`: the best correlation
     /// found. `fresh`: whether the rewind went from a position Spotify reported after the pause.
@@ -97,6 +97,20 @@ pub enum Event {
     Error {
         text: String,
     },
+}
+
+/// What emo saw when it took Spotify's position for a move by the user, for the end-to-end test.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Moved {
+    /// How far Spotify was from where emo expected it, in seconds.
+    off: f64,
+    /// Spotify's position, and how much of its song was left at the reading before, in seconds.
+    position: f64,
+    left: f64,
+    /// Seconds since Spotify last reported its position.
+    age: f64,
+    /// Seen while emo had Spotify paused, where `off` counts from the rewind's target.
+    paused: bool,
 }
 
 enum Command {
@@ -207,6 +221,11 @@ fn clock() -> u64 {
     (count as u128 * 10_000_000 / frequency.max(1) as u128) as u64
 }
 
+/// Seconds since `reported`, a `DateTime` reading.
+fn age(reported: i64) -> f64 {
+    (media::now_utc() - reported) as f64 / 1e7
+}
+
 fn due(last: &mut Option<Instant>, every: Duration) -> bool {
     let now = Instant::now();
     if last.is_some_and(|t| now - t < every) {
@@ -226,7 +245,7 @@ enum Seek {
     /// No rewind: Spotify carries on where it stopped (too little held, or no seek allowed).
     Plain,
     /// The user moved Spotify while it was paused: its sound starts afresh.
-    Moved,
+    Moved(Moved),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -341,6 +360,14 @@ impl Worker {
         let _ = self.events.send(event);
     }
 
+    /// Whether the user has Spotify playing, as the window shows it. emo's own pauses don't count. A
+    /// play emo just pressed counts before Windows reports it; otherwise a report in between would
+    /// have the window hold its sound until the next one.
+    fn playing(&self) -> bool {
+        let pressed_play = matches!(self.expect, Some((Playback::Playing, _)));
+        !self.user_paused && (self.playback == Playback::Playing || pressed_play || self.hold != Hold::Free)
+    }
+
     /// Sends the window what Spotify plays, when it changed.
     fn report(&mut self) {
         let event = match (&self.capture_error, &self.spotify, &self.song) {
@@ -348,8 +375,11 @@ impl Worker {
             (None, None, _) => Event::Waiting,
             (None, Some(_), song) => {
                 let (title, artist) = song.clone().unwrap_or_default();
-                let playing = !self.user_paused && (self.playback == Playback::Playing || self.hold != Hold::Free);
-                Event::Song { title, artist, playing }
+                Event::Song {
+                    title,
+                    artist,
+                    playing: self.playing(),
+                }
             }
         };
         if self.sent.as_ref() != Some(&event) {
@@ -480,10 +510,10 @@ impl Worker {
                 stream.replay(expected, self.frames(RESUME_DELAY) + expected);
             }
             Seek::Plain | Seek::Pending => stream.resume_plain(),
-            Seek::Moved => {
+            Seek::Moved(moved) => {
                 stream.clear();
                 drop(stream);
-                self.send(Event::Jump);
+                self.send(Event::Jump(moved));
                 self.hold = Hold::Free;
                 self.timeline = None;
                 return;
@@ -608,11 +638,19 @@ impl Worker {
                 // The user moving Spotify while it's paused.
                 if due(&mut self.last_timeline, TIMELINE_EVERY) {
                     if let Some(timeline) = spotify.timeline(false, 0) {
-                        if (timeline.position - target).abs() > JUMP {
+                        let off = timeline.position - target;
+                        if off.abs() > JUMP {
+                            let moved = Moved {
+                                off,
+                                position: timeline.position,
+                                left: timeline.end - timeline.position,
+                                age: age(timeline.reported),
+                                paused: true,
+                            };
                             self.hold = Hold::Paused {
                                 since,
                                 at,
-                                seek: Seek::Moved,
+                                seek: Seek::Moved(moved),
                                 by_user,
                             };
                         }
@@ -635,10 +673,18 @@ impl Worker {
         };
         if let Some((before, read)) = self.timeline {
             let predicted = before.position + read.elapsed().as_secs_f64();
-            let next_song = before.end - before.position < LIVE_EDGE + 1.0 && now.position < LIVE_EDGE + 1.0;
-            if (now.position - predicted).abs() > JUMP && !next_song {
+            let left = before.end - before.position;
+            let next_song = left < LIVE_EDGE + 1.0 && now.position < LIVE_EDGE + 1.0;
+            let off = now.position - predicted;
+            if off.abs() > JUMP && !next_song {
                 self.stream.lock().unwrap().clear();
-                self.send(Event::Jump);
+                self.send(Event::Jump(Moved {
+                    off,
+                    position: now.position,
+                    left,
+                    age: age(now.reported),
+                    paused: false,
+                }));
             }
         }
         self.timeline = Some((now, Instant::now()));
@@ -719,5 +765,41 @@ impl Worker {
             }
         }
         self.saved.restore(&mixer::spotify_sessions());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn worker() -> Worker {
+        let file = std::env::temp_dir().join("emo-test-no-level-file.json");
+        let stream = Arc::new(Mutex::new(Stream::new(48_000)));
+        Worker::new(file, 48_000, stream, Channel::new(|_| Ok(())))
+    }
+
+    #[test]
+    fn a_play_emo_pressed_shows_as_playing_before_windows_reports_it() {
+        let mut worker = worker();
+        // emo resumed Spotify after its own pause; Windows still reports the pause.
+        worker.playback = Playback::Paused;
+        worker.expect = Some((Playback::Playing, Instant::now() + COMMAND_SETTLE));
+        assert!(worker.playing());
+        // Without that press, Spotify reported paused and not held by emo is paused.
+        worker.expect = None;
+        assert!(!worker.playing());
+    }
+
+    #[test]
+    fn emos_own_pause_shows_as_playing() {
+        let mut worker = worker();
+        worker.playback = Playback::Paused;
+        worker.hold = Hold::Paused {
+            since: Instant::now(),
+            at: 0,
+            seek: Seek::Pending,
+            by_user: false,
+        };
+        assert!(worker.playing());
     }
 }

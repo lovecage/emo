@@ -314,11 +314,25 @@ function showLiveError(text) {
   $('live-error').hidden = false;
 }
 
+const LIVE_LOG_MAX = 50; // jumps and joins kept for the end-to-end test
+
+/** The latest jumps and joins with what emo saw, numbered, for the end-to-end test. @type {object[]} */
+const liveLog = [];
+let liveLogged = 0;
+
+/** @param {import('./live.js').LiveEvent} event */
+function logLive(event) {
+  liveLog.push({ n: ++liveLogged, at: Math.round(performance.now()), ...event });
+  if (liveLog.length > LIVE_LOG_MAX) liveLog.shift();
+  $('live').dataset.log = JSON.stringify(liveLog);
+}
+
 /** @param {import('./live.js').LiveEvent} event */
 function onLiveEvent(event) {
   if (event.kind === 'jump') {
     live.clear();
     $('live').dataset.jumps = String(Number($('live').dataset.jumps ?? 0) + 1); // counted for the end-to-end test
+    logLive(event);
     return;
   }
   if (event.kind === 'joined') {
@@ -326,6 +340,7 @@ function onLiveEvent(event) {
     const joins = JSON.parse($('live').dataset.joins ?? '{}');
     joins[event.how] = (joins[event.how] ?? 0) + 1;
     $('live').dataset.joins = JSON.stringify(joins);
+    logLive(event);
     return;
   }
   $('live-error').hidden = event.kind !== 'error';

@@ -174,34 +174,64 @@ const scenarios = {
     }
   },
 
-  // Opens the spotify tab at `speed` for `seconds`, reporting what it shows each second, then goes
-  // back to the song tab. Slowed down, emo should pause and rewind Spotify to stay within its lead,
-  // and join over the fades on the sound. Needs a Spotify app that plays; prints no song names.
+  // Opens the spotify tab at `speed` for `seconds`, then goes back to the song tab. Prints each jump
+  // and join with what emo saw as it comes, what the tab shows when that changes, and how far behind
+  // it is every 10 s. Slowed down, emo should pause and rewind Spotify to stay within its lead, and
+  // join over the fades on the sound. Needs a Spotify app that plays; prints no song names.
   async live(emo, [seconds = '8', speed = '1']) {
     const liveState = `({
       waiting: !document.getElementById('live-waiting').hidden,
       now: !document.getElementById('live-now').hidden,
       titled: document.getElementById('live-title').textContent !== '',
       state: document.getElementById('live-state').textContent,
+      songs: window.liveSongs,
+      paused: window.livePaused,
       behind: document.getElementById('live-behind').textContent,
       joins: JSON.parse(document.getElementById('live').dataset.joins ?? '{}'),
       jumps: Number(document.getElementById('live').dataset.jumps ?? 0),
+      log: JSON.parse(document.getElementById('live').dataset.log ?? '[]'),
       error: document.getElementById('live-error').hidden ? '' : document.getElementById('live-error').textContent,
     })`;
     await setRange(emo, 'live-speed', Number(speed));
+    // Counts song changes, and each time the tab turns to "paused in spotify", which a look every
+    // second could miss.
+    await emo.evaluate(`{
+      window.liveSongs = 0;
+      window.livePaused = 0;
+      const watch = (id, changed) => {
+        let last = document.getElementById(id).textContent;
+        new MutationObserver(() => {
+          const text = document.getElementById(id).textContent;
+          if (text !== last) changed(text, last);
+          last = text;
+        }).observe(document.getElementById(id), { childList: true });
+      };
+      watch('live-title', (_, last) => { if (last) window.liveSongs++; });
+      watch('live-state', (text) => { if (text === 'paused in spotify') window.livePaused++; });
+    }`);
     await emo.evaluate("document.getElementById('tab-spotify').click()");
     let s = {};
     let most = 0;
+    let printed = 0; // log entries printed so far
+    let shown = '';
     for (let i = 1; i <= Number(seconds); i++) {
       await sleep(1000);
       s = await emo.evaluate(liveState);
-      console.log(`  ${i}s`, JSON.stringify(s));
       most = Math.max(most, parseFloat(s.behind) || 0);
+      for (const entry of s.log.filter((e) => e.n > printed)) {
+        console.log(`  ${i}s`, JSON.stringify(entry));
+        printed = entry.n;
+      }
+      const { waiting, now, titled, state, songs, paused, error } = s;
+      const line = JSON.stringify({ waiting, now, titled, state, songs, paused, error });
+      if (line !== shown || i % 10 === 0) console.log(`  ${i}s`, line, s.behind);
+      shown = line;
       if (s.error) break;
     }
     check(/^\d+\.\d s behind spotify$/.test(s.behind), `shows how far behind spotify: ${s.behind}`);
-    // Nobody touches Spotify during the test, so emo should never see the user jump.
+    // Nobody touches Spotify during the test, so emo should never see the user jump or pause.
     check(s.jumps === 0, `no jumps seen: ${s.jumps}`);
+    check(s.paused === 0, `never showed "paused in spotify": ${s.paused}`);
     if (Number(speed) < 1) {
       // Over silence a join by timing can't be heard; anywhere else it must match on the sound.
       const { matched = 0, silent = 0, timed = 0, plain = 0 } = s.joins;
