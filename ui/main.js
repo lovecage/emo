@@ -330,7 +330,7 @@ function logLive(event) {
 /** @param {import('./live.js').LiveEvent} event */
 function onLiveEvent(event) {
   if (event.kind === 'jump') {
-    live.clear();
+    // The ring carries the jump to the sound itself (live.js).
     $('live').dataset.jumps = String(Number($('live').dataset.jumps ?? 0) + 1); // counted for the end-to-end test
     logLive(event);
     return;

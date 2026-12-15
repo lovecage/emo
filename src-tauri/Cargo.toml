@@ -34,6 +34,9 @@ windows = { version = "0.62", features = [
 ] }
 # Named for the `implement` macro, which refers to it by this name.
 windows-core = "0.62"
+# Spotify mode's sound reaches the window through a WebView2 shared buffer (live/ring.rs). Tauri
+# builds this crate already; its version moves with Tauri's.
+webview2-com = "0.39"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",

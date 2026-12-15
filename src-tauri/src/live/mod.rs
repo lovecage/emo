@@ -1,11 +1,12 @@
 //! Spotify mode: emo plays the Spotify desktop app's own sound with its speed and reverb, live
 //! (docs/live.md). One worker thread owns the capture, Spotify's mixer level and its media
-//! session; the window pulls the sound with `live_take`.
+//! session; a feeder thread writes the sound into a buffer shared with the window (ring.rs).
 
 mod capture;
 mod join;
 mod media;
 mod mixer;
+mod ring;
 
 pub use mixer::{guard, GUARD_FLAG};
 
@@ -18,8 +19,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use tauri::ipc::{Channel, Response};
-use tauri::{AppHandle, Manager, State};
+use tauri::ipc::Channel;
+use tauri::{AppHandle, Manager, State, Webview};
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 
 use capture::Capture;
@@ -123,9 +124,8 @@ pub struct Live(Mutex<Option<Running>>);
 struct Running {
     stop: Arc<AtomicBool>,
     worker: JoinHandle<()>,
-    stream: Arc<Mutex<Stream>>,
+    feeder: JoinHandle<()>,
     commands: Sender<Command>,
-    rate: u32,
     file: PathBuf,
 }
 
@@ -138,11 +138,13 @@ pub fn restore_left_over(app_data: &Path) {
 #[tauri::command]
 pub fn live_start(
     app: AppHandle,
+    webview: Webview,
     live: State<'_, Live>,
     sample_rate: u32,
     on_event: Channel<Event>,
 ) -> Result<f64, String> {
     stop(&live);
+    let ring = ring::Ring::share(&webview)?;
     let file = app
         .path()
         .app_local_data_dir()
@@ -157,12 +159,15 @@ pub fn live_start(
         let (file, stop, stream) = (file.clone(), stop_flag.clone(), stream.clone());
         move || Worker::new(file, sample_rate, stream, on_event).run(&stop, &received)
     });
+    let feeder = std::thread::spawn({
+        let stop = stop_flag.clone();
+        move || ring::feed(ring, stream, sample_rate, stop)
+    });
     *live.0.lock().unwrap() = Some(Running {
         stop: stop_flag,
         worker,
-        stream,
+        feeder,
         commands,
-        rate: sample_rate,
         file,
     });
     Ok(LIVE_LEAD_MAX)
@@ -180,27 +185,11 @@ pub fn stop(live: &Live) {
     };
     running.stop.store(true, Ordering::SeqCst);
     let _ = running.worker.join();
+    let _ = running.feeder.join();
+    ring::close();
     mixer::LIVE_RUNNING.store(false, Ordering::SeqCst);
     // Spotify closed meanwhile: its level is put back once it opens again.
     mixer::restore_left_over(running.file);
-}
-
-/// Up to `frames` frames of the sound waiting, as [f32 seconds still waiting after these]
-/// [f32 samples, interleaved stereo], little-endian.
-#[tauri::command]
-pub fn live_take(live: State<'_, Live>, frames: u32) -> Response {
-    let mut bytes = Vec::new();
-    if let Some(running) = live.0.lock().unwrap().as_ref() {
-        let mut stream = running.stream.lock().unwrap();
-        let samples = stream.take(frames as usize);
-        let after = stream.held_frames() as f64 / running.rate as f64;
-        bytes.reserve(4 + samples.len() * 4);
-        bytes.extend_from_slice(&(after as f32).to_le_bytes());
-        for sample in samples {
-            bytes.extend_from_slice(&sample.to_le_bytes());
-        }
-    }
-    Response::new(bytes)
 }
 
 /// The window's play button: plays (`true`) or pauses Spotify, as the user.

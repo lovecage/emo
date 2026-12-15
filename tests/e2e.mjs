@@ -7,13 +7,14 @@
 //   node tests/e2e.mjs [--exe <emo.exe>] link <url>...
 //   node tests/e2e.mjs [--exe <emo.exe>] render <file> <speed> <reverb> [<out.mp3|out.wav>]
 //   node tests/e2e.mjs [--exe <emo.exe>] live [<seconds> [<speed>]]
+//   node tests/e2e.mjs [--exe <emo.exe>] hold
 //
 // The default exe is the debug build. `link` also fails if a file is left in %TEMP%\emo. `live`
-// needs the Spotify app playing a song.
+// and `hold` need the Spotify app playing a song.
 // `render` uses a second player in the page and calls export_audio directly, skipping
 // the save dialog.
 
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -72,7 +73,7 @@ async function start() {
     return result.result.value;
   };
   while (!(await evaluate("!!document.getElementById('title')"))) await sleep(100);
-  return { send, evaluate, stop: () => (ws.close(), emo.kill()) };
+  return { pid: emo.pid, send, evaluate, stop: () => (ws.close(), emo.kill()) };
 }
 
 const state = `({
@@ -103,6 +104,35 @@ async function open(emo, file) {
 
 async function setRange(emo, id, value, change = false) {
   await emo.evaluate(`{ const e = document.getElementById('${id}'); e.value = ${value}; e.dispatchEvent(new Event('input')); ${change ? "e.dispatchEvent(new Event('change'));" : ''} }`);
+}
+
+/** A PowerShell script that posts a press on the title bar's close button to emo's window. */
+function pressCloseScript(pid) {
+  return `
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class Press {
+  delegate bool EnumProc(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc f, IntPtr l);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+  public static bool Close(uint pid) {
+    IntPtr found = IntPtr.Zero;
+    EnumWindows((h, l) => {
+      uint p; GetWindowThreadProcessId(h, out p);
+      var title = new StringBuilder(64); GetWindowText(h, title, 64);
+      if (p == pid && title.ToString() == "emo") { found = h; return false; }
+      return true;
+    }, IntPtr.Zero);
+    // WM_NCLBUTTONDOWN on HTCLOSE
+    return found != IntPtr.Zero && PostMessage(found, 0xA1, (IntPtr)20, IntPtr.Zero);
+  }
+}
+'@
+if (-not [Press]::Close(${pid})) { throw 'no emo window' }`;
 }
 
 function filesIn(dir) {
@@ -240,6 +270,42 @@ const scenarios = {
     }
     await emo.evaluate("document.getElementById('tab-song').click()");
     await sleep(1500);
+  },
+
+  // Presses the title bar's close button and holds it while the spotify tab plays at 1×, and checks
+  // that sound keeps reaching the worklet. The press is posted to the window; Windows' button loop
+  // then holds emo's main thread until the real mouse button comes up, so the run ends by closing
+  // emo. At 1× emo never pauses Spotify, and the guard puts Spotify's level back. Needs a Spotify
+  // app that plays.
+  async hold(emo) {
+    await emo.evaluate("document.getElementById('tab-spotify').click()");
+    await waitFor(emo, "document.getElementById('live-state').textContent === 'playing from spotify'");
+    // Notes each stretch of sound sent to the worklet, with when.
+    await emo.evaluate(`{
+      window.sent = [];
+      const post = MessagePort.prototype.postMessage;
+      MessagePort.prototype.postMessage = function (message, ...rest) {
+        if (message?.samples) window.sent.push([performance.now(), message.samples.length / 2]);
+        return post.call(this, message, ...rest);
+      };
+    }`);
+    await sleep(3000);
+    const pressed = await emo.evaluate('performance.now()');
+    execFileSync('powershell', ['-NoProfile', '-Command', pressCloseScript(emo.pid)]);
+    await sleep(500);
+    // The main thread is held: a call into Rust doesn't come back.
+    const answered = await emo.evaluate(
+      "Promise.race([window.__TAURI__.core.invoke('cancel_fetch').then(() => true), new Promise((r) => setTimeout(() => r(false), 1000))])",
+    );
+    check(!answered, 'the held close button holds the main thread');
+    await sleep(2000);
+    const frames = await emo.evaluate(`(() => {
+      const now = performance.now();
+      const sum = (from, to) => window.sent.filter(([at]) => at >= from && at < to).reduce((all, [, n]) => all + n, 0);
+      return { before: sum(${pressed} - 2000, ${pressed}) / 2, held: sum(${pressed} + 500, now) / ((now - ${pressed} - 500) / 1000) };
+    })()`);
+    console.log(`  frames a second sent to the worklet: ${Math.round(frames.before)} before the press, ${Math.round(frames.held)} while held`);
+    check(frames.held > frames.before * 0.9, 'sound keeps coming while the close button is held');
   },
 
   async render(emo, [file, speed, reverb, out = '']) {

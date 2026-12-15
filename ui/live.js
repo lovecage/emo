@@ -1,17 +1,51 @@
 // @ts-check
-// The spotify tab's sound. Rust captures the Spotify app (src-tauri/src/live); this pulls the
-// captured sound a short stretch at a time and plays it through live-worklet.js at the chosen speed,
-// into the same reverb chain as the song tab. Each pull follows a report from the worklet, which
-// runs on the audio thread: the window's timers slow down while it's minimized, the worklet doesn't.
-// See docs/live.md.
+// The spotify tab's sound. Rust captures the Spotify app (src-tauri/src/live) and writes the sound
+// into a ring in a WebView2 shared buffer (ring.rs, which holds its layout); this moves it into
+// live-worklet.js, which plays it at the chosen speed into the same reverb chain as the song tab.
+// No stretch of sound passes through emo's main thread, which Windows holds while a title-bar
+// button is held down. Each move follows a report from the worklet, which runs on the audio
+// thread: the window's timers slow down while it's minimized, the worklet doesn't. See docs/live.md.
 
 const { invoke, Channel } = /** @type {any} */ (window).__TAURI__.core;
+const webview = /** @type {any} */ (window).chrome.webview;
 
 const AHEAD = 0.15; // seconds of sound the worklet keeps ready
 
+// The ring's counters, by slot (ring.rs). Written by Rust:
+const WRITTEN = 0; // frames written so far
+const CLEARS = 1; // jumps so far
+const CLEARED_AT = 2; // WRITTEN at the last jump: the sound before it is dropped
+const WAITING = 3; // seconds Rust still holds beyond the ring
+// Written here:
+const WANTED = 4; // frames wanted written so far
+const TAKEN = 5; // frames copied out so far
+const SLOTS = 8;
+
 /**
  * @typedef {{ kind: 'waiting' } | { kind: 'song', title: string, artist: string, playing: boolean } | { kind: 'jump', off: number, position: number, left: number, age: number, paused: boolean } | { kind: 'joined', how: 'matched' | 'silent' | 'timed' | 'plain', score: number | null, fresh: boolean } | { kind: 'error', text: string }} LiveEvent
+ * @typedef {{ buffer: ArrayBuffer, counters: Float64Array, samples: Float32Array, frames: number }} Ring
  */
+
+/** Resolves with the next shared buffer Rust posts, or never; `cancel` stops listening. */
+function nextRing() {
+  /** @type {(event: any) => void} */
+  let received = () => {};
+  /** @type {Promise<Ring>} */
+  const ring = new Promise((resolve) => {
+    received = (event) => {
+      webview.removeEventListener('sharedbufferreceived', received);
+      const buffer = event.getBuffer();
+      resolve({
+        buffer,
+        counters: new Float64Array(buffer, 0, SLOTS),
+        samples: new Float32Array(buffer, SLOTS * 8),
+        frames: event.additionalData.frames,
+      });
+    };
+    webview.addEventListener('sharedbufferreceived', received);
+  });
+  return { ring, cancel: () => webview.removeEventListener('sharedbufferreceived', received) };
+}
 
 export class LiveSound {
   /** @param {AudioContext} ctx @param {AudioNode} output */
@@ -23,10 +57,12 @@ export class LiveSound {
     this.behind = 0;
     /** @type {AudioWorkletNode | null} */
     this.node = null;
+    /** @type {Ring | null} */
+    this.ring = null;
+    this.taken = 0; // frames copied out of the ring
+    this.clears = 0; // jumps seen in the ring
     this.pushed = 0; // frames sent to the worklet
     this.read = 0; // frames the worklet has played
-    this.waiting = 0; // seconds Rust still held after the last pull
-    this.pulling = false;
     /** @type {Promise<void> | null} */
     this.loaded = null;
     /** The most song emo holds ahead before it pauses Spotify, in seconds (`LIVE_LEAD_MAX`). */
@@ -45,7 +81,7 @@ export class LiveSound {
     const node = new AudioWorkletNode(this.ctx, 'live-sound', { numberOfInputs: 0, outputChannelCount: [2] });
     node.port.onmessage = ({ data }) => {
       this.read = data.read;
-      this.pull();
+      this.feed();
     };
     node.port.postMessage({ speed: this.speed });
     node.connect(this.output);
@@ -55,13 +91,30 @@ export class LiveSound {
     this.ctx.resume();
     const events = new Channel();
     events.onmessage = onEvent;
-    this.leadMax = await invoke('live_start', { sampleRate: this.ctx.sampleRate, onEvent: events });
+    // Rust posts the buffer during live_start, so the page listens first.
+    const next = nextRing();
+    try {
+      this.leadMax = await invoke('live_start', { sampleRate: this.ctx.sampleRate, onEvent: events });
+    } catch (error) {
+      next.cancel();
+      throw error;
+    }
+    const ring = await next.ring;
+    if (this.node !== node) {
+      webview.releaseBuffer(ring.buffer); // stopped meanwhile
+      return;
+    }
+    this.ring = ring;
+    this.taken = 0;
+    this.clears = 0;
   }
 
   stop() {
     if (!this.node) return;
     this.node.disconnect();
     this.node = null;
+    if (this.ring) webview.releaseBuffer(this.ring.buffer);
+    this.ring = null;
     invoke('live_stop');
   }
 
@@ -82,34 +135,35 @@ export class LiveSound {
     this.node?.port.postMessage({ paused });
   }
 
-  /** Drops the sound the worklet holds: the user moved Spotify elsewhere. */
-  clear() {
-    this.node?.port.postMessage({ clear: true });
-    this.read = this.pushed;
-  }
-
-  async pull() {
-    const node = this.node;
-    if (!node || this.pulling) return;
+  /** Moves the sound Rust has written into the worklet, and asks for what keeps `AHEAD` there. */
+  feed() {
+    const { node, ring } = this;
+    if (!node || !ring) return;
+    const { counters, samples, frames: size } = ring;
+    // WRITTEN before CLEARS: Rust counts a jump before it writes the sound after it.
+    const written = counters[WRITTEN];
+    if (counters[CLEARS] !== this.clears) {
+      // The user moved Spotify: drop what the worklet holds and what's left in the ring.
+      this.clears = counters[CLEARS];
+      this.taken = Math.max(this.taken, counters[CLEARED_AT]);
+      node.port.postMessage({ clear: true });
+      this.read = this.pushed;
+    }
+    const frames = written - this.taken;
+    if (frames > 0) {
+      const out = new Float32Array(frames * 2);
+      const start = this.taken % size;
+      const first = Math.min(frames, size - start);
+      out.set(samples.subarray(start * 2, (start + first) * 2));
+      out.set(samples.subarray(0, (frames - first) * 2), first * 2);
+      node.port.postMessage({ samples: out }, [out.buffer]);
+      this.pushed += frames;
+      this.taken = written;
+    }
     const rate = this.ctx.sampleRate;
     const held = this.pushed - this.read;
-    const wanted = Math.ceil(AHEAD * rate * this.speed) - held;
-    this.behind = held / rate + this.waiting;
-    if (wanted <= 0) return;
-    this.pulling = true;
-    try {
-      /** @type {ArrayBuffer} */
-      const bytes = await invoke('live_take', { frames: wanted });
-      if (bytes.byteLength < 4 || this.node !== node) return;
-      this.waiting = new DataView(bytes).getFloat32(0, true);
-      const samples = new Float32Array(bytes, 4);
-      const frames = samples.length / 2; // read before the transfer empties `samples`
-      if (frames) {
-        node.port.postMessage({ samples }, [bytes]);
-        this.pushed += frames;
-      }
-    } finally {
-      this.pulling = false;
-    }
+    counters[TAKEN] = this.taken;
+    counters[WANTED] = this.taken + Math.max(0, Math.ceil(AHEAD * rate * this.speed) - held);
+    this.behind = held / rate + counters[WAITING];
   }
 }

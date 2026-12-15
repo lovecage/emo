@@ -24,6 +24,8 @@ pub struct Stream {
     /// Sound waiting for the window, interleaved stereo.
     held: VecDeque<f32>,
     state: State,
+    /// Jumps so far, which the feeder passes on to the window (ring.rs).
+    clears: u64,
 }
 
 enum State {
@@ -65,6 +67,7 @@ impl Stream {
             rate: rate as usize,
             held: VecDeque::new(),
             state: State::Flowing,
+            clears: 0,
         }
     }
 
@@ -74,6 +77,10 @@ impl Stream {
 
     pub fn held_frames(&self) -> usize {
         self.held.len() / 2
+    }
+
+    pub fn clears(&self) -> u64 {
+        self.clears
     }
 
     pub fn is_flowing(&self) -> bool {
@@ -156,6 +163,7 @@ impl Stream {
     pub fn clear(&mut self) {
         self.held.clear();
         self.state = State::Flowing;
+        self.clears += 1;
     }
 
     /// Makes the join once the replay reaches far enough past where the cut should be, or now if
@@ -453,5 +461,6 @@ mod tests {
         stream.clear();
         assert!(stream.is_flowing());
         assert_eq!(stream.held_frames(), 0);
+        assert_eq!(stream.clears(), 1);
     }
 }

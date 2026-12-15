@@ -42,7 +42,6 @@ fn main() {
             export::export_audio,
             live::live_start,
             live::live_stop,
-            live::live_take,
             live::live_press
         ])
         .build(tauri::generate_context!())
