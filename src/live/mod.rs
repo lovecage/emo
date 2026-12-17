@@ -23,7 +23,7 @@ use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerforma
 
 use capture::Capture;
 use join::{Joined, Stream, JOIN_FADE, JOIN_WINDOW};
-use media::{Media, Playback, Spotify, Timeline};
+use media::{Announced, Media, Playback, Spotify, Timeline};
 use mixer::{Saved, LIVE_MIXER_LEVEL};
 
 use crate::sound::live::Ring;
@@ -32,9 +32,10 @@ use crate::sound::live::Ring;
 const WAIT_MS: u32 = 20;
 /// How often Spotify's mixer sessions are checked: a new session is turned down, a moved level saved.
 const SCAN_EVERY: Duration = Duration::from_millis(500);
-/// How often the song's title and artist are read.
+/// How often the song's title and artist are read, besides when Spotify announces a new song.
 const SONG_EVERY: Duration = Duration::from_millis(500);
-/// How often Spotify's position is read, to see the user move it.
+/// How often Spotify's position is read, to see the user move it, besides when Spotify announces a
+/// new report.
 const TIMELINE_EVERY: Duration = Duration::from_millis(100);
 /// After emo turns a session down or starts a capture, sound captured for this long may still carry
 /// another level, so it's silenced.
@@ -129,6 +130,12 @@ struct Running {
     file: PathBuf,
 }
 
+/// The process that plays Spotify's sound, for the end-to-end test's own recording of it.
+pub fn spotify_pid() -> Option<u32> {
+    mixer::com();
+    mixer::spotify_sessions().first().map(|s| s.pid)
+}
+
 /// At start: puts back a Spotify level that a power cut left turned down.
 pub fn restore_left_over(app_data: &Path) {
     mixer::restore_left_over(app_data.join(mixer::LEVEL_FILE));
@@ -151,7 +158,8 @@ impl Live {
         let (commands, received) = channel();
         let worker = std::thread::spawn({
             let (file, stop, stream) = (file.clone(), stop_flag.clone(), stream.clone());
-            move || Worker::new(file, rate, stream, events).run(&stop, &received)
+            let ring = ring.clone();
+            move || Worker::new(file, rate, stream, ring, events).run(&stop, &received)
         });
         let feeder = std::thread::spawn({
             let (stop, ring) = (stop_flag.clone(), ring.clone());
@@ -240,10 +248,13 @@ enum Hold {
 struct Worker {
     rate: u32,
     stream: Arc<Mutex<Stream>>,
+    /// The player's ring, to see how far it has played.
+    ring: Arc<Ring>,
     events: Events,
     saved: Saved,
     media: Media,
     spotify: Option<Spotify>,
+    announced: Arc<Announced>,
     sessions: Vec<mixer::Session>,
     capture: Option<Capture>,
     capture_error: Option<String>,
@@ -256,9 +267,16 @@ struct Worker {
     playback: Playback,
     /// A play or pause emo pressed, which Windows may not report yet.
     expect: Option<(Playback, Instant)>,
-    /// Spotify's position at the last reading, and when that was.
+    /// Spotify's position at the last reading, and when that was. From a rewind of emo's own until
+    /// the resume after it, the rewind's target.
     timeline: Option<(Timeline, Instant)>,
+    /// Spotify's song, title and artist, at the last reading.
     song: Option<(String, String)>,
+    /// The song emo plays, which the tab names.
+    heard: Option<(String, String)>,
+    /// Songs Spotify moved on to that emo hasn't played yet, each with where its sound starts, by
+    /// `Stream::passed`.
+    coming: VecDeque<(u64, Option<(String, String)>)>,
     /// Whether the last rewind went from a position Spotify reported after the pause.
     seek_fresh: bool,
     /// When Spotify last resumed after a pause, in `DateTime` units: Spotify's position counts on
@@ -271,15 +289,17 @@ struct Worker {
 }
 
 impl Worker {
-    fn new(file: PathBuf, rate: u32, stream: Arc<Mutex<Stream>>, events: Events) -> Worker {
+    fn new(file: PathBuf, rate: u32, stream: Arc<Mutex<Stream>>, ring: Arc<Ring>, events: Events) -> Worker {
         mixer::com();
         Worker {
             rate,
             stream,
+            ring,
             events,
             saved: Saved::load(file),
             media: Media::default(),
             spotify: None,
+            announced: Arc::default(),
             sessions: Vec::new(),
             capture: None,
             capture_error: None,
@@ -292,6 +312,8 @@ impl Worker {
             expect: None,
             timeline: None,
             song: None,
+            heard: None,
+            coming: VecDeque::new(),
             seek_fresh: false,
             resumed_at: 0,
             sent: None,
@@ -312,10 +334,11 @@ impl Worker {
             }
             self.follow_spotify();
             self.keep_lead();
-            if due(&mut self.last_song, SONG_EVERY) {
-                self.song = self.spotify.as_ref().and_then(Spotify::song);
-                self.report();
+            if due(&mut self.last_song, SONG_EVERY) | self.announced.take_song() {
+                let song = self.spotify.as_ref().and_then(Spotify::song);
+                self.read_song(song);
             }
+            self.reach_songs();
         }
         self.give_back();
     }
@@ -344,9 +367,43 @@ impl Worker {
         !self.user_paused && (self.playback == Playback::Playing || pressed_play || self.hold != Hold::Free)
     }
 
-    /// Sends the window what Spotify plays, when it changed.
+    /// Spotify plays `song` now. Its sound starts after all emo holds, so the tab names it once emo
+    /// has played that (`reach_songs`): slowed, a song that ends on its own goes on in emo for
+    /// emo's lead after Spotify has moved on.
+    fn read_song(&mut self, song: Option<(String, String)>) {
+        if song != self.song {
+            self.song = song.clone();
+            let stream = self.stream.lock().unwrap();
+            let starts = stream.passed() + stream.held_frames() as u64;
+            drop(stream);
+            self.coming.push_back((starts, song));
+        }
+        self.reach_songs();
+    }
+
+    /// Names in the tab the songs whose sound emo has started playing.
+    fn reach_songs(&mut self) {
+        let played = self.ring.played() as u64 + self.stream.lock().unwrap().limited();
+        let mut reached = false;
+        while self.coming.front().is_some_and(|(starts, _)| *starts <= played) {
+            self.heard = self.coming.pop_front().and_then(|(_, song)| song);
+            reached = true;
+        }
+        if reached {
+            self.report();
+        }
+    }
+
+    /// After a jump emo plays Spotify's sound from now on, so the tab names Spotify's song at once.
+    fn hear_now(&mut self) {
+        self.coming.clear();
+        self.heard = self.song.clone();
+        self.report();
+    }
+
+    /// Sends the window what emo plays, when it changed.
     fn report(&mut self) {
-        let event = match (&self.capture_error, &self.spotify, &self.song) {
+        let event = match (&self.capture_error, &self.spotify, &self.heard) {
             (Some(text), _, _) => Event::Error { text: text.clone() },
             (None, None, _) => Event::Waiting,
             (None, Some(_), song) => {
@@ -370,7 +427,10 @@ impl Worker {
         if self.saved.hold_down(&self.sessions) {
             self.quiet_until = Instant::now() + SETTLE;
         }
-        self.spotify = self.media.spotify();
+        let found = self.media.find();
+        if found.as_ref() != self.spotify.as_ref().map(Spotify::session) {
+            self.spotify = found.map(|session| Spotify::watch(session, &self.announced));
+        }
         let pid = self.sessions.first().map(|s| s.pid);
         if self.capture.as_ref().map(|c| c.pid) != pid {
             self.capture = None;
@@ -492,12 +552,19 @@ impl Worker {
                 self.send(Event::Jump(moved));
                 self.hold = Hold::Free;
                 self.timeline = None;
+                self.hear_now();
                 return;
             }
         }
         drop(stream);
         self.hold = Hold::Free;
-        self.timeline = None;
+        // Spotify resumes from the rewind's target, so its first report after the resume is checked
+        // against that. A skip in Spotify during emo's pause resumes it at once, and the new song's
+        // report would otherwise become where Spotify should be, and its old song play on.
+        self.timeline = match seek {
+            Seek::Done(_) => self.timeline.map(|(timeline, _)| (timeline, Instant::now())),
+            _ => None,
+        };
     }
 
     /// The window's play button.
@@ -584,6 +651,13 @@ impl Worker {
                 self.seek_fresh = fresh;
                 let target = (paused_at - LIVE_REWIND).max(0.0);
                 let seek = if spotify.can_seek() && spotify.seek(target) {
+                    self.timeline = Some((
+                        Timeline {
+                            position: target,
+                            ..timeline
+                        },
+                        Instant::now(),
+                    ));
                     Seek::Done(target)
                 } else {
                     Seek::Plain
@@ -612,7 +686,7 @@ impl Worker {
                 by_user,
             } => {
                 // The user moving Spotify while it's paused.
-                if due(&mut self.last_timeline, TIMELINE_EVERY) {
+                if due(&mut self.last_timeline, TIMELINE_EVERY) | self.announced.take_timeline() {
                     if let Some(timeline) = spotify.timeline(false, 0) {
                         let off = timeline.position - target;
                         if off.abs() > JUMP {
@@ -633,7 +707,10 @@ impl Worker {
                     }
                 }
             }
-            Hold::Free if observed == Playback::Playing && due(&mut self.last_timeline, TIMELINE_EVERY) => {
+            Hold::Free
+                if observed == Playback::Playing
+                    && (due(&mut self.last_timeline, TIMELINE_EVERY) | self.announced.take_timeline()) =>
+            {
                 self.watch_for_jumps();
             }
             _ => {}
@@ -661,6 +738,7 @@ impl Worker {
                     age: age(now.reported),
                     paused: false,
                 }));
+                self.hear_now();
             }
         }
         self.timeline = Some((now, Instant::now()));
@@ -747,11 +825,13 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sound::live::Reader;
+    use crate::sound::resample::Resampler;
 
     fn worker() -> Worker {
         let file = std::env::temp_dir().join("emo-test-no-level-file.json");
         let stream = Arc::new(Mutex::new(Stream::new(48_000)));
-        Worker::new(file, 48_000, stream, Box::new(|_| ()))
+        Worker::new(file, 48_000, stream, Arc::new(Ring::new(48_000)), Box::new(|_| ()))
     }
 
     #[test]
@@ -764,6 +844,98 @@ mod tests {
         // Without that press, Spotify reported paused and not held by emo is paused.
         worker.expect = None;
         assert!(!worker.playing());
+    }
+
+    #[test]
+    fn a_resume_after_a_rewind_checks_spotify_against_the_rewinds_target() {
+        let mut worker = worker();
+        // emo rewound Spotify to 30 s four seconds ago, during its own pause.
+        let target = Timeline {
+            position: 30.0,
+            end: 200.0,
+            reported: 0,
+        };
+        worker.timeline = Some((target, Instant::now() - Duration::from_secs(4)));
+        worker.hold = Hold::Paused {
+            since: Instant::now(),
+            at: 0,
+            seek: Seek::Done(30.0),
+            by_user: false,
+        };
+        worker.rejoin();
+        // Spotify should be at 30 s from the resume on, so a skip's report at 0 s is a jump.
+        let (expected, from) = worker.timeline.expect("a position to check the next report against");
+        assert_eq!(expected.position, 30.0);
+        assert!(from.elapsed() < Duration::from_secs(1));
+    }
+
+    fn song(title: &str) -> Option<(String, String)> {
+        Some((title.to_string(), "artist".to_string()))
+    }
+
+    /// Spotify sends `seconds` more sound.
+    fn capture(worker: &Worker, seconds: f64) {
+        let frames = (seconds * 48_000.0) as usize;
+        worker.stream.lock().unwrap().push(&vec![0.0; frames * 2]);
+    }
+
+    /// The feeder and the player: `seconds` of the held sound go into the ring and are played.
+    fn play(worker: &Worker, reader: &mut Reader, seconds: f64) {
+        let mut resampler = Resampler::default();
+        for _ in 0..(seconds / 0.05).round() as usize {
+            let samples = worker.stream.lock().unwrap().take(2_400);
+            worker.ring.write(&samples, 0.0);
+            reader.play(&mut [0.0; 2_400 * 2], 48_000, &mut resampler);
+        }
+    }
+
+    #[test]
+    fn the_tab_names_a_song_once_emo_plays_its_sound() {
+        let mut worker = worker();
+        let mut reader = Reader::new(worker.ring.clone(), 1.0);
+        worker.read_song(song("first"));
+        assert_eq!(worker.heard, song("first"));
+        // Spotify moves on to the next song while 2 s of the first is held.
+        capture(&worker, 2.0);
+        worker.read_song(song("next"));
+        capture(&worker, 1.0);
+        play(&worker, &mut reader, 1.9);
+        worker.reach_songs();
+        assert_eq!(worker.heard, song("first"));
+        play(&worker, &mut reader, 0.2);
+        worker.reach_songs();
+        assert_eq!(worker.heard, song("next"));
+    }
+
+    #[test]
+    fn after_a_jump_the_tab_names_spotifys_song_at_once() {
+        let mut worker = worker();
+        worker.read_song(song("first"));
+        capture(&worker, 3.0);
+        worker.read_song(song("next"));
+        assert_eq!(worker.heard, song("first"));
+        worker.stream.lock().unwrap().clear();
+        worker.hear_now();
+        assert_eq!(worker.heard, song("next"));
+        assert!(worker.coming.is_empty());
+    }
+
+    #[test]
+    fn sound_dropped_unheard_counts_as_passed() {
+        let mut worker = worker();
+        let mut reader = Reader::new(worker.ring.clone(), 1.0);
+        worker.read_song(song("first"));
+        capture(&worker, 3.0);
+        worker.read_song(song("next"));
+        // Only the last second is kept: the next song starts 1 s on.
+        worker.stream.lock().unwrap().limit(48_000);
+        capture(&worker, 1.0);
+        play(&worker, &mut reader, 0.9);
+        worker.reach_songs();
+        assert_eq!(worker.heard, song("first"));
+        play(&worker, &mut reader, 0.2);
+        worker.reach_songs();
+        assert_eq!(worker.heard, song("next"));
     }
 
     #[test]

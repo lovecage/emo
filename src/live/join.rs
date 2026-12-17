@@ -26,6 +26,10 @@ pub struct Stream {
     state: State,
     /// Jumps so far, which the feeder passes on to the window (ring.rs).
     clears: u64,
+    /// Frames taken for the window so far: the ring numbers its frames the same way.
+    taken: u64,
+    /// Frames `limit` dropped unheard so far.
+    limited: u64,
 }
 
 enum State {
@@ -68,6 +72,8 @@ impl Stream {
             held: VecDeque::new(),
             state: State::Flowing,
             clears: 0,
+            taken: 0,
+            limited: 0,
         }
     }
 
@@ -83,6 +89,15 @@ impl Stream {
         self.clears
     }
 
+    /// Frames that have left the front of the held sound: taken for the window, or dropped by `limit`.
+    pub fn passed(&self) -> u64 {
+        self.taken + self.limited
+    }
+
+    pub fn limited(&self) -> u64 {
+        self.limited
+    }
+
     pub fn is_flowing(&self) -> bool {
         matches!(self.state, State::Flowing)
     }
@@ -92,6 +107,7 @@ impl Stream {
         if self.held.len() > most * 2 {
             let extra = self.held.len() - most * 2;
             self.held.drain(..extra);
+            self.limited += (extra / 2) as u64;
         }
     }
 
@@ -115,6 +131,7 @@ impl Stream {
     pub fn take(&mut self, frames: usize) -> Vec<f32> {
         let reserve = if self.is_flowing() { 0 } else { self.frames(JOIN_FADE) };
         let count = frames.min(self.held_frames().saturating_sub(reserve)) * 2;
+        self.taken += (count / 2) as u64;
         self.held.drain(..count).collect()
     }
 

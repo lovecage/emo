@@ -81,6 +81,11 @@ impl Ring {
         self.clears.fetch_add(1, Ordering::Release);
     }
 
+    /// Frames the player has played, by the count `write` gives them.
+    pub fn played(&self) -> f64 {
+        f64::from_bits(self.played.load(Ordering::Acquire))
+    }
+
     /// Seconds of song between what Spotify plays and what emo plays.
     pub fn behind(&self) -> f64 {
         let written = self.written.load(Ordering::Acquire) as f64;

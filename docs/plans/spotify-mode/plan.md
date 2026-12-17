@@ -10,6 +10,7 @@ emo plays the sound of the Spotify desktop app with its own speed and reverb, li
 - 2026-12-14: two tabs, song and spotify (layout A), with "a lowercase aesthetic".
 - 2026-12-14: a song from a link plays as soon as it is in, without a click on play.
 - 2026-12-14: the spotify tab gets no volume of its own, even though Spotify's slider is heard late when slowed ("no" to emo's slider there).
+- 2026-12-17: the spotify tab names the song emo plays, so slowed down a song's title changes when its sound does ("A", over keeping Spotify's current song).
 - 2026-12-14: the song tab gets a volume control ("for the Song section, shouldnt there be a volume slider?"). In the spotify tab, Spotify's own volume slider sets the loudness ("shouldnt spotify volume slider decide the strength for the spotify side of emo?"), so that tab has none.
 
 ## Design
@@ -72,4 +73,5 @@ Slowed, emo plays less song per second than Spotify produces, so its saved sound
 
 - The owner: whether the song tab's volume sits beside the title (built that way) or in a full row under speed and reverb.
 - The owner hears jumps in the song at about 0.8×, a skip of a few seconds or a short hiccup (reported 2026-12-15), with Spotify's crossfade off. The cause isn't known yet: a false `Event::Jump` (it drops up to `LIVE_LEAD_MAX` held) or a join made by timing. `cargo run --example e2e -- live 600 0.8` with Spotify playing prints each jump and join with what emo saw. Two runs on 2026-12-15, both on one song on repeat: 3 joins in 107 s (then the owner paused Spotify) and 21 joins in 600 s, every one matched on the sound, no jump. Not covered yet: song changes (a playlist with repeat off) and the owner's own actions in Spotify. The owner left the hunt there ("just leave it", 2026-12-15).
+- The tab naming the song emo plays (2026-12-17) has passed its unit tests, but not `e2e skip 0.8`'s title check: on that run Spotify's queue held one song, so no title changed. Run it with a playlist playing.
 - A playtest by the owner, slowed down: a skip, a seek and a pause in Spotify's own window; a song change; Spotify's crossfade setting; Spotify Free's ads, if the owner has a free account to try; whether the joins are heard.

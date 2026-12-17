@@ -27,9 +27,17 @@ Microsoft's docs list process-loopback capture for Windows 10 build 20348 and la
   - The replay began 0.9401 and 0.9414 s before the pause command's sample: the seek lands within about 1.3 ms.
   - Spotify's position reported after the pause lies about 60 ms after the pause command, close to where the fade-out starts.
 
+## A track change through the media session
+
+Measured on 2026-12-17 with next pressed through the media session, as a media key does it (`e2e skip 0.8`, two skips while playing, two while paused, emo's spotify tab open):
+- Spotify reports its new position, 0 s, 20 ms after the command, and its new title 50–70 ms after. Each raises the session's `TimelinePropertiesChanged` and `MediaPropertiesChanged` events, received in the reading process within those times.
+- A paused Spotify starts playing on next: Windows reports Playing 20–30 ms after the command.
+- While playing, the old song's sound fades from about 80 ms after the command and the new song's begins about 0.15–0.2 s after (20 ms level steps, one skip).
+- After the change Spotify reports its position again once or twice within 0.2 s and once within about 2.5 s, then about every 4.5 s.
+- One session manager gives the same session object (`==`, same pointer) each time it lists the sessions; a second manager gives a different one.
+
 ## Not measured
 
-- How fast Windows reports a track change.
 - Spotify Free's ads: whether seeking is allowed during them.
 - Whether Spotify's crossfade setting changes what a seek replays.
 - A splice heard by ear.

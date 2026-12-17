@@ -1,6 +1,10 @@
 //! Spotify's Windows media session: what it plays, where it is, and play, pause and seek. It's the
 //! session behind a keyboard's media keys, so it works without Spotify's own API.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+use windows::Foundation::TypedEventHandler;
 use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSession as MediaSession,
     GlobalSystemMediaTransportControlsSessionManager as Manager,
@@ -25,14 +29,15 @@ pub struct Timeline {
     pub reported: i64,
 }
 
-/// Finds Spotify's media session. The manager is kept, since asking Windows for it takes a while.
+/// Finds Spotify's media session. The manager is kept, since asking Windows for it takes a while,
+/// and it gives the same session object each time for as long as the session lasts (measured).
 #[derive(Default)]
 pub struct Media {
     manager: Option<Manager>,
 }
 
 impl Media {
-    pub fn spotify(&mut self) -> Option<Spotify> {
+    pub fn find(&mut self) -> Option<MediaSession> {
         if self.manager.is_none() {
             self.manager = Manager::RequestAsync().ok()?.join().ok();
         }
@@ -40,15 +45,65 @@ impl Media {
         (0..sessions.Size().ok()?)
             .filter_map(|i| sessions.GetAt(i).ok())
             .find(|s| s.SourceAppUserModelId().is_ok_and(|id| is_spotify_app(&id.to_string())))
-            .map(Spotify)
     }
 }
 
-pub struct Spotify(MediaSession);
+/// What Spotify has announced since the worker last looked. Windows' events set these from its own
+/// threads, within a few hundredths of a second of a skip (docs/research/spotify-capture).
+#[derive(Default)]
+pub struct Announced {
+    song: AtomicBool,
+    timeline: AtomicBool,
+}
+
+impl Announced {
+    /// Whether Spotify announced a new song, title or artist; clears it.
+    pub fn take_song(&self) -> bool {
+        self.song.swap(false, Ordering::SeqCst)
+    }
+
+    /// Whether Spotify reported its position afresh (a seek, a skip, or its regular report); clears it.
+    pub fn take_timeline(&self) -> bool {
+        self.timeline.swap(false, Ordering::SeqCst)
+    }
+}
+
+/// Spotify's media session, with its song and position announcements going to an `Announced`.
+pub struct Spotify {
+    session: MediaSession,
+    song_token: Option<i64>,
+    timeline_token: Option<i64>,
+}
 
 impl Spotify {
+    /// Listens to `session`. Both announcements start as made, so the worker reads Spotify afresh.
+    pub fn watch(session: MediaSession, announced: &Arc<Announced>) -> Spotify {
+        let raise = |flag: fn(&Announced) -> &AtomicBool| {
+            let announced = announced.clone();
+            move || flag(&announced).store(true, Ordering::SeqCst)
+        };
+        let (song, timeline) = (raise(|a| &a.song), raise(|a| &a.timeline));
+        let song_token = session
+            .MediaPropertiesChanged(&TypedEventHandler::new(move |_, _| Ok(song())))
+            .ok();
+        let timeline_token = session
+            .TimelinePropertiesChanged(&TypedEventHandler::new(move |_, _| Ok(timeline())))
+            .ok();
+        announced.song.store(true, Ordering::SeqCst);
+        announced.timeline.store(true, Ordering::SeqCst);
+        Spotify {
+            session,
+            song_token,
+            timeline_token,
+        }
+    }
+
+    pub fn session(&self) -> &MediaSession {
+        &self.session
+    }
+
     pub fn playback(&self) -> Playback {
-        match self.0.GetPlaybackInfo().and_then(|info| info.PlaybackStatus()) {
+        match self.session.GetPlaybackInfo().and_then(|info| info.PlaybackStatus()) {
             Ok(Status::Playing) => Playback::Playing,
             Ok(Status::Paused) => Playback::Paused,
             _ => Playback::Other,
@@ -57,7 +112,7 @@ impl Spotify {
 
     /// The song's title and artist.
     pub fn song(&self) -> Option<(String, String)> {
-        let properties = self.0.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
+        let properties = self.session.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
         Some((
             properties.Title().map(|t| t.to_string()).unwrap_or_default(),
             properties.Artist().map(|a| a.to_string()).unwrap_or_default(),
@@ -66,7 +121,7 @@ impl Spotify {
 
     /// Whether Spotify takes a seek now (not during an ad).
     pub fn can_seek(&self) -> bool {
-        self.0
+        self.session
             .GetPlaybackInfo()
             .and_then(|info| info.Controls())
             .and_then(|controls| controls.IsPlaybackPositionEnabled())
@@ -76,7 +131,7 @@ impl Spotify {
     /// Where Spotify is now: its last report, carried forward by the time it has played since
     /// (`playing`), counted from `resumed` (`DateTime` units) if Spotify last resumed after that report.
     pub fn timeline(&self, playing: bool, resumed: i64) -> Option<Timeline> {
-        let timeline = self.0.GetTimelineProperties().ok()?;
+        let timeline = self.session.GetTimelineProperties().ok()?;
         let reported = timeline.LastUpdatedTime().ok()?.UniversalTime;
         let mut position = seconds(timeline.Position().ok()?.Duration);
         if playing {
@@ -92,9 +147,9 @@ impl Spotify {
     /// Presses play (`true`) or pause. Returns whether Spotify took it.
     pub fn press(&self, play: bool) -> bool {
         let pressed = if play {
-            self.0.TryPlayAsync()
+            self.session.TryPlayAsync()
         } else {
-            self.0.TryPauseAsync()
+            self.session.TryPauseAsync()
         };
         pressed.and_then(|op| op.join()).unwrap_or(false)
     }
@@ -102,10 +157,21 @@ impl Spotify {
     /// Moves Spotify to `position` seconds into its song. Returns whether Spotify took it.
     pub fn seek(&self, position: f64) -> bool {
         let ticks = (position.max(0.0) * 1e7) as i64;
-        self.0
+        self.session
             .TryChangePlaybackPositionAsync(ticks)
             .and_then(|op| op.join())
             .unwrap_or(false)
+    }
+}
+
+impl Drop for Spotify {
+    fn drop(&mut self) {
+        if let Some(token) = self.song_token {
+            let _ = self.session.RemoveMediaPropertiesChanged(token);
+        }
+        if let Some(token) = self.timeline_token {
+            let _ = self.session.RemoveTimelinePropertiesChanged(token);
+        }
     }
 }
 

@@ -8,6 +8,7 @@
 //!   cargo run --example e2e -- [--exe <emo.exe>] live [<seconds> [<speed>]]
 //!   cargo run --example e2e -- [--exe <emo.exe>] retab [<seconds> [<speed>]]
 //!   cargo run --example e2e -- [--exe <emo.exe>] hold
+//!   cargo run --example e2e -- [--exe <emo.exe>] skip [<speed> [<folder for recordings>]]
 //!   cargo run --example e2e -- [--exe <emo.exe>] cpu <file> <seconds>
 //!   cargo run --example e2e -- [--exe <emo.exe>] tree
 //!   cargo run --example e2e -- [--exe <emo.exe>] pose <file> <seconds>
@@ -25,8 +26,16 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use windows::core::{BOOL, BSTR, HSTRING};
+use windows::Foundation::TypedEventHandler;
+use windows::Media::Control::{
+    GlobalSystemMediaTransportControlsSession as MediaSession,
+    GlobalSystemMediaTransportControlsSessionManager as MediaManager,
+    GlobalSystemMediaTransportControlsSessionPlaybackStatus as MediaStatus,
+};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
+use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+use windows::Win32::System::SystemInformation::GetSystemTimePreciseAsFileTime;
 use windows::Win32::System::Variant::{VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_BSTR};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationInvokePattern, IUIAutomationRangeValuePattern,
@@ -51,6 +60,16 @@ const RECORD_RATE: u32 = 48_000;
 const HOLD: Duration = Duration::from_secs(4);
 /// A recorded sample below this is silence.
 const SILENT: f32 = 1e-4;
+/// How long `skip` watches after each skip.
+const SKIP_WATCH: Duration = Duration::from_secs(10);
+/// emo should drop the old song's sound within this of Spotify's report of a skip, and name the new
+/// song within this of playing its sound.
+const FOLLOW: Duration = Duration::from_millis(150);
+/// `skip` moves Spotify this far before its song's end to watch it end on its own, in seconds: long
+/// enough for emo to hold a few seconds of lead when slowed.
+const SONG_END_FROM: f64 = 20.0;
+/// emo should play Spotify's sound from 1 s into the new song within `1 s / speed` and this of the skip.
+const SOUND_FOLLOW: f64 = 0.35;
 
 type Result<T = ()> = std::result::Result<T, String>;
 
@@ -729,6 +748,565 @@ fn retab(emo: &mut Emo, args: &[String], checks: &mut Checks) -> Result {
     Ok(())
 }
 
+/// Spotify's media session, the one a keyboard's media keys reach.
+fn spotify_session() -> Result<MediaSession> {
+    let manager = MediaManager::RequestAsync()
+        .and_then(|op| op.join())
+        .map_err(|e| e.to_string())?;
+    let sessions = manager.GetSessions().map_err(|e| e.to_string())?;
+    (0..sessions.Size().map_err(|e| e.to_string())?)
+        .filter_map(|i| sessions.GetAt(i).ok())
+        .find(|s| {
+            s.SourceAppUserModelId()
+                .is_ok_and(|id| id.to_string().to_ascii_lowercase().contains("spotify"))
+        })
+        .ok_or_else(|| "spotify has no media session: is it open?".into())
+}
+
+fn session_title(session: &MediaSession) -> String {
+    session
+        .TryGetMediaPropertiesAsync()
+        .and_then(|op| op.join())
+        .and_then(|p| p.Title())
+        .map(|t| t.to_string())
+        .unwrap_or_default()
+}
+
+fn session_playing(session: &MediaSession) -> bool {
+    session
+        .GetPlaybackInfo()
+        .and_then(|info| info.PlaybackStatus())
+        .is_ok_and(|status| status == MediaStatus::Playing)
+}
+
+/// Spotify's last position report: (position in seconds, when it was made in `DateTime` units).
+fn session_report(session: &MediaSession) -> Option<(f64, i64)> {
+    let timeline = session.GetTimelineProperties().ok()?;
+    Some((
+        timeline.Position().ok()?.Duration as f64 / 1e7,
+        timeline.LastUpdatedTime().ok()?.UniversalTime,
+    ))
+}
+
+/// Now, in `DateTime` units: 100 ns since 1601, UTC.
+fn now_utc() -> i64 {
+    let time = unsafe { GetSystemTimePreciseAsFileTime() };
+    ((time.dwHighDateTime as i64) << 32) | time.dwLowDateTime as i64
+}
+
+/// Now, on the clock capture packets are stamped with: the performance counter in 100 ns units.
+fn clock() -> u64 {
+    let (mut count, mut frequency) = (0i64, 1i64);
+    unsafe {
+        let _ = QueryPerformanceCounter(&mut count);
+        let _ = QueryPerformanceFrequency(&mut frequency);
+    }
+    (count as u128 * 10_000_000 / frequency.max(1) as u128) as u64
+}
+
+/// One process tree's sound, recorded in mono, with each packet's recording time.
+struct Recording {
+    capture: emo::live::capture::Capture,
+    sound: Vec<f32>,
+    /// Each packet's first sample and its recording time (`clock` units).
+    stamps: Vec<(usize, u64)>,
+}
+
+impl Recording {
+    fn start(pid: u32) -> Result<Recording> {
+        Ok(Recording {
+            capture: emo::live::capture::Capture::start(pid, RECORD_RATE)?,
+            sound: Vec::new(),
+            stamps: Vec::new(),
+        })
+    }
+
+    /// Takes in what has been recorded since the last call.
+    fn pump(&mut self) {
+        let mut chunk = Vec::new();
+        let Ok(packets) = self.capture.read(&mut chunk) else {
+            return;
+        };
+        let mut at = self.sound.len();
+        for (frames, recorded) in packets {
+            self.stamps.push((at, recorded));
+            at += frames;
+        }
+        self.sound.extend(chunk.chunks_exact(2).map(|f| (f[0] + f[1]) * 0.5));
+    }
+
+    /// The sample recorded at `time`.
+    fn index(&self, time: u64) -> Option<usize> {
+        let &(at, recorded) = self.stamps.iter().rev().find(|(_, r)| *r <= time)?;
+        Some(at + ((time - recorded) * RECORD_RATE as u64 / 10_000_000) as usize)
+    }
+
+    /// When sample `index` was recorded.
+    fn time(&self, index: usize) -> Option<u64> {
+        let &(at, recorded) = self.stamps.iter().rev().find(|(a, _)| *a <= index)?;
+        Some(recorded + (index - at) as u64 * 10_000_000 / RECORD_RATE as u64)
+    }
+
+    /// The level in dB of each `step` seconds from `from` for `seconds`, as one line.
+    fn levels(&self, from: u64, seconds: f64, step: f64) -> String {
+        let n = (step * RECORD_RATE as f64) as usize;
+        let mut line = Vec::new();
+        for k in 0..(seconds / step) as usize {
+            let at = from + (k as f64 * step * 1e7) as u64;
+            let Some(i) = self.index(at).filter(|i| i + n <= self.sound.len()) else {
+                break;
+            };
+            let power = self.sound[i..i + n].iter().map(|s| s * s).sum::<f32>() / n as f32;
+            line.push(format!("{:.0}", 10.0 * power.max(1e-20).log10()));
+        }
+        line.join(" ")
+    }
+}
+
+/// Writes mono sound at `RECORD_RATE` as a 32-bit float WAV file.
+fn write_wav(path: &Path, sound: &[f32]) -> Result {
+    let data = (sound.len() * 4) as u32;
+    let mut bytes = Vec::with_capacity(44 + data as usize);
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&(36 + data).to_le_bytes());
+    bytes.extend_from_slice(b"WAVEfmt ");
+    for (value, size) in [
+        (16, 4),
+        (3, 2),
+        (1, 2),
+        (RECORD_RATE, 4),
+        (RECORD_RATE * 4, 4),
+        (4, 2),
+        (32, 2),
+    ] {
+        bytes.extend_from_slice(&u32::to_le_bytes(value)[..size]);
+    }
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&data.to_le_bytes());
+    for sample in sound {
+        bytes.extend_from_slice(&sample.to_le_bytes());
+    }
+    std::fs::write(path, bytes).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Where `reference`, Spotify's sound, plays in `heard`, emo's, at `speed`, from sample `from` on:
+/// the sample and the normalized correlation there. emo plays Spotify's sample `n·speed` as its
+/// sample `n`, so the reference is stretched the same way; both are averaged in fours to search fast.
+fn find_in(heard: &[f32], from: usize, reference: &[f32], speed: f64) -> Option<(usize, f64)> {
+    const STEP: usize = 4;
+    let stretched: Vec<f32> = (0..(reference.len() as f64 / speed) as usize - 1)
+        .map(|n| {
+            let x = n as f64 * speed;
+            let (i, f) = (x as usize, (x - x.floor()) as f32);
+            reference[i] * (1.0 - f) + reference[(i + 1).min(reference.len() - 1)] * f
+        })
+        .collect();
+    let shrink = |s: &[f32]| -> Vec<f64> {
+        s.chunks_exact(STEP)
+            .map(|c| c.iter().map(|&v| v as f64).sum::<f64>() / STEP as f64)
+            .collect()
+    };
+    let wanted = shrink(&stretched);
+    let pool = shrink(heard.get(from..)?);
+    let n = wanted.len();
+    if n == 0 || pool.len() < n {
+        return None;
+    }
+    let wanted_energy = wanted.iter().map(|v| v * v).sum::<f64>().sqrt();
+    let mut prefix = vec![0.0; pool.len() + 1];
+    for (i, v) in pool.iter().enumerate() {
+        prefix[i + 1] = prefix[i] + v * v;
+    }
+    let mut best = (0, f64::MIN);
+    for lag in 0..=pool.len() - n {
+        let dot: f64 = wanted.iter().zip(&pool[lag..lag + n]).map(|(a, b)| a * b).sum();
+        let energy = (prefix[lag + n] - prefix[lag]).sqrt() * wanted_energy;
+        let score = if energy > 0.0 { dot / energy } else { 0.0 };
+        if score > best.1 {
+            best = (lag, score);
+        }
+    }
+    Some((from + best.0 * STEP, best.1))
+}
+
+/// How Spotify moves to another song in `time_change`.
+#[derive(Clone, Copy, PartialEq)]
+enum Change {
+    /// Next, pressed through Spotify's media session as a media key does.
+    Next,
+    /// The song ends on its own within the watch.
+    End,
+}
+
+/// Times how emo follows Spotify to another song: when Spotify reports the new song and its position
+/// (by polling and by its events), when emo's tab shows the new title, whether emo reports a jump,
+/// and where Spotify's sound from around the change plays in emo's own sound.
+fn time_change(
+    emo: &Emo,
+    session: &MediaSession,
+    spotify: &mut Recording,
+    heard: &mut Recording,
+    speed: f64,
+    change: Change,
+    save: Option<PathBuf>,
+    checks: &mut Checks,
+) -> Result {
+    let fired = Arc::new(Mutex::new(Vec::<(&str, Instant)>::new()));
+    let note = |name: &'static str| {
+        let fired = fired.clone();
+        move || fired.lock().unwrap().push((name, Instant::now()))
+    };
+    let tokens = {
+        let (media, timeline, playback) = (note("media"), note("timeline"), note("playback"));
+        (
+            session
+                .MediaPropertiesChanged(&TypedEventHandler::new(move |_, _| Ok(media())))
+                .map_err(|e| e.to_string())?,
+            session
+                .TimelinePropertiesChanged(&TypedEventHandler::new(move |_, _| Ok(timeline())))
+                .map_err(|e| e.to_string())?,
+            session
+                .PlaybackInfoChanged(&TypedEventHandler::new(move |_, _| Ok(playback())))
+                .map_err(|e| e.to_string())?,
+        )
+    };
+    let old_title = session_title(session);
+    let old_emo_title = emo.text("live-title");
+    let old_report = session_report(session);
+    let behind = emo.text("live-behind");
+    let was_playing = session_playing(session);
+    let printed = emo.lines.lock().unwrap().len();
+    spotify.pump();
+    heard.pump();
+
+    let (started, at_clock, at_utc) = (Instant::now(), clock(), now_utc());
+    if change == Change::Next {
+        session
+            .TrySkipNextAsync()
+            .and_then(|op| op.join())
+            .map_err(|e| e.to_string())?;
+    }
+    let pressed = started.elapsed();
+    let since = |t: Instant| format!("+{:.2} s", (t - started).as_secs_f64());
+    let (mut title_at, mut report, mut emo_title_at, mut jump_at) = (None, None, None, None);
+    let mut playing_after = Vec::new();
+    let (mut behinds, mut next_behind) = (Vec::new(), Duration::ZERO);
+    while started.elapsed() < SKIP_WATCH {
+        if started.elapsed() >= next_behind {
+            behinds.push(emo.text("live-behind").split(' ').next().unwrap_or("").to_string());
+            next_behind += Duration::from_millis(250);
+        }
+        spotify.pump();
+        heard.pump();
+        let now = Instant::now();
+        if title_at.is_none() && session_title(session) != old_title {
+            title_at = Some(now);
+        }
+        if report.is_none() {
+            // The new song's first report, at its start.
+            if let Some(new) = session_report(session).filter(|r| Some(*r) != old_report && r.0 < 1.0) {
+                report = Some((now, new));
+            }
+        }
+        if emo_title_at.is_none() && emo.text("live-title") != old_emo_title {
+            emo_title_at = Some(now);
+        }
+        if jump_at.is_none() && emo.lines_from(printed).iter().any(|l| l.contains("\"kind\":\"jump\"")) {
+            jump_at = Some(now);
+        }
+        let playing = session_playing(session);
+        if playing_after.last().map(|(p, _)| *p) != Some(playing) {
+            playing_after.push((playing, now));
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let _ = session.RemoveMediaPropertiesChanged(tokens.0);
+    let _ = session.RemoveTimelinePropertiesChanged(tokens.1);
+    let _ = session.RemovePlaybackInfoChanged(tokens.2);
+
+    let shown = |t: Option<Instant>| t.map_or("never".to_string(), since);
+    println!(
+        "  {} while spotify {} and emo {behind}; times from {} ({:.2} s)",
+        if change == Change::Next {
+            "skipped"
+        } else {
+            "a song ended"
+        },
+        if was_playing { "played" } else { "was paused" },
+        if change == Change::Next {
+            "the skip"
+        } else {
+            "the watch's start"
+        },
+        pressed.as_secs_f64()
+    );
+    let mut events: Vec<String> = Vec::new();
+    for (name, at) in fired.lock().unwrap().iter() {
+        events.push(format!("{name} {}", since(*at)));
+    }
+    println!("    spotify's events: {}", events.join(", "));
+    println!(
+        "    spotify, polled: title {}, playing {}",
+        shown(title_at),
+        playing_after
+            .iter()
+            .map(|(p, t)| format!("{p} {}", since(*t)))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    // The new song began, by Spotify's report, `position` before the report was made.
+    let began = report.map(|(seen, (position, reported))| {
+        let utc = reported - (position * 1e7) as i64;
+        println!(
+            "    spotify's position report seen {}: {position:.2} s, made {:+.2} s, so the song began {:+.2} s",
+            since(seen),
+            (reported - at_utc) as f64 / 1e7,
+            (utc - at_utc) as f64 / 1e7,
+        );
+        (at_clock as i64 + (utc - at_utc)) as u64
+    });
+    println!("    emo: title {}, jump {}", shown(emo_title_at), shown(jump_at));
+    println!("    emo behind spotify, each 0.25 s: {}", behinds.join(" "));
+    if let Some(path) = save {
+        let span = |r: &Recording| {
+            let from = r.index(at_clock - 10_000_000).unwrap_or(0);
+            r.sound[from.min(r.sound.len())..].to_vec()
+        };
+        write_wav(&path.with_extension("spotify.wav"), &span(spotify))?;
+        write_wav(&path.with_extension("emo.wav"), &span(heard))?;
+        println!(
+            "    saved from -1 s: {}",
+            path.with_extension("{spotify,emo}.wav").display()
+        );
+    }
+    for line in emo.lines_from(printed) {
+        println!("    emo printed: {line}");
+    }
+    println!(
+        "    spotify's sound, dB each 20 ms from -0.2 s: {}",
+        spotify.levels(at_clock - 2_000_000, 1.2, 0.02)
+    );
+    println!(
+        "    emo's sound, dB each 100 ms from -0.5 s: {}",
+        heard.levels(at_clock - 5_000_000, SKIP_WATCH.as_secs_f64(), 0.1)
+    );
+    // Where pieces of Spotify's sound from around the change play in emo's.
+    let start = began.unwrap_or(at_clock);
+    let from = heard.index(at_clock).unwrap_or(0);
+    let mut found = Vec::new();
+    let mut heard_at = Vec::new();
+    for offset in [-2.0, -0.6, 0.3, 1.0, 2.0, 4.0] {
+        let piece_at = (start as i64 + (offset * 1e7) as i64) as u64;
+        let Some(i) = spotify.index(piece_at) else { continue };
+        let Some(piece) = spotify.sound.get(i..i + RECORD_RATE as usize / 4) else {
+            continue;
+        };
+        let level = 10.0
+            * (piece.iter().map(|s| s * s).sum::<f32>() / piece.len() as f32)
+                .max(1e-20)
+                .log10();
+        match find_in(&heard.sound, from, piece, speed) {
+            Some((j, score)) => {
+                let when = heard.time(j).map_or(f64::NAN, |t| (t as f64 - at_clock as f64) / 1e7);
+                found.push(format!("{offset:+.1} s ({level:.0} dB) at {when:+.2} s ({score:.2})"));
+                if score >= 0.9 {
+                    heard_at.push((offset, when));
+                }
+            }
+            None => found.push(format!("{offset:+.1} s: not enough sound")),
+        }
+    }
+    println!(
+        "    spotify's sound from the new song's start, heard in emo: {}",
+        found.join(", ")
+    );
+    // Where emo began playing the new song: by the first piece of it found, at `speed`.
+    let began_heard = heard_at
+        .iter()
+        .find(|(offset, _)| *offset > 0.0)
+        .map(|(offset, when)| when - offset / speed);
+    let title_shown = emo_title_at.map(|t| (t - started).as_secs_f64());
+    println!(
+        "    emo began playing the new song at {}",
+        began_heard.map_or("?".to_string(), |b| format!("{b:+.2} s"))
+    );
+    let title_check = format!(
+        "emo's title changes within {} s of the new song's sound in emo",
+        FOLLOW.as_secs_f64()
+    );
+    if title_at.is_none() {
+        // A queue of one song: Spotify starts the same song again.
+        println!("  n/a  {title_check}: spotify stayed on the same song");
+    } else {
+        checks.check(
+            matches!((title_shown, began_heard), (Some(t), Some(b)) if (t - b).abs() <= FOLLOW.as_secs_f64()),
+            &title_check,
+        );
+    }
+    let first = |name: &str| fired.lock().unwrap().iter().find(|(n, _)| *n == name).map(|(_, t)| *t);
+    let follows = |done: Option<Instant>, said: Option<Instant>| matches!((done, said), (Some(done), Some(said)) if done.saturating_duration_since(said) <= FOLLOW);
+    match change {
+        Change::Next => {
+            checks.check(
+                follows(jump_at, first("timeline").or(report.map(|(seen, _)| seen))),
+                &format!(
+                    "emo drops the old song's sound within {} s of spotify's report",
+                    FOLLOW.as_secs_f64()
+                ),
+            );
+            let due = 1.0 / speed + SOUND_FOLLOW;
+            checks.check(
+                heard_at.iter().any(|&(offset, when)| offset == 1.0 && when <= due),
+                &format!("emo plays the new song's sound from 1 s in by {due:.2} s after the skip"),
+            );
+        }
+        Change::End => {
+            checks.check(jump_at.is_none(), "no jump at a song's own end");
+        }
+    }
+    Ok(())
+}
+
+/// Records both sounds while waiting for `ready`, up to `limit`. Returns whether it came.
+fn record_until(spotify: &mut Recording, heard: &mut Recording, limit: Duration, ready: &dyn Fn() -> bool) -> bool {
+    let started = Instant::now();
+    while started.elapsed() < limit {
+        spotify.pump();
+        heard.pump();
+        if ready() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    false
+}
+
+/// Skips to Spotify's next song while the spotify tab plays at `speed`, and times how emo follows
+/// (`time_change`). Slowed down, it skips once while Spotify plays and once while emo holds it paused
+/// for its lead. Then it watches a song end on its own, and goes back to the song Spotify was on, at
+/// its spot. Needs a Spotify app with
+/// a song; a paused one is played with emo's button and paused again at the end. Prints no song names.
+fn skip(emo: &mut Emo, args: &[String], checks: &mut Checks) -> Result {
+    let speed: f64 = args.first().and_then(|s| s.parse().ok()).unwrap_or(1.0);
+    let save = |n: usize| args.get(1).map(|folder| Path::new(folder).join(format!("skip-{n}")));
+    emo.select("tab-spotify")?;
+    let started_spotify = emo.start_spotify()?;
+    emo.set("live-speed", speed)?;
+    let session = spotify_session()?;
+    let first_title = session_title(&session);
+    let first_spot =
+        session_report(&session).map(|(position, reported)| position + (now_utc() - reported) as f64 / 1e7);
+    let pid = emo::live::spotify_pid().ok_or("spotify makes no sound")?;
+    let mut spotify = Recording::start(pid)?;
+    let mut heard = Recording::start(emo.child.id())?;
+    let lead = |emo: &Emo| {
+        emo.text("live-behind")
+            .split(' ')
+            .next()
+            .and_then(|n| n.parse::<f64>().ok())
+    };
+    // While Spotify plays, slowed with some lead held.
+    let ready = record_until(&mut spotify, &mut heard, Duration::from_secs(30), &|| {
+        session_playing(&session) && lead(emo).is_some_and(|l| speed >= 1.0 || l >= 2.0)
+    });
+    if !ready {
+        return Err("spotify didn't play with a lead".into());
+    }
+    if speed >= 1.0 {
+        record_until(&mut spotify, &mut heard, Duration::from_secs(3), &|| false);
+    }
+    time_change(
+        emo,
+        &session,
+        &mut spotify,
+        &mut heard,
+        speed,
+        Change::Next,
+        save(1),
+        checks,
+    )?;
+    if speed < 1.0 {
+        // While emo holds Spotify paused for its lead: Spotify paused, the tab still playing.
+        let ready = record_until(&mut spotify, &mut heard, Duration::from_secs(60), &|| {
+            !session_playing(&session) && emo.text("live-state") == "playing from spotify"
+        });
+        if ready {
+            record_until(&mut spotify, &mut heard, Duration::from_millis(500), &|| false);
+            time_change(
+                emo,
+                &session,
+                &mut spotify,
+                &mut heard,
+                speed,
+                Change::Next,
+                save(2),
+                checks,
+            )?;
+        } else {
+            println!("  emo never paused spotify for its lead");
+        }
+    }
+    // A song ending on its own: Spotify is moved to `SONG_END_FROM` before its end, and the watch
+    // starts a few seconds before the end.
+    let end = session
+        .GetTimelineProperties()
+        .and_then(|t| t.EndTime())
+        .map_or(0.0, |d| d.Duration as f64 / 1e7);
+    if end > SONG_END_FROM + 5.0 {
+        session
+            .TryChangePlaybackPositionAsync(((end - SONG_END_FROM) * 1e7) as i64)
+            .and_then(|op| op.join())
+            .map_err(|e| e.to_string())?;
+        record_until(
+            &mut spotify,
+            &mut heard,
+            Duration::from_secs_f64(SONG_END_FROM - 3.0),
+            &|| false,
+        );
+        time_change(
+            emo,
+            &session,
+            &mut spotify,
+            &mut heard,
+            speed,
+            Change::End,
+            save(3),
+            checks,
+        )?;
+    } else {
+        println!("  spotify's song is too short to watch its end");
+    }
+    // Back to the song Spotify was on: "previous" restarts a song, and goes back from its start.
+    for _ in 0..12 {
+        if session_title(&session) == first_title {
+            break;
+        }
+        let _ = session.TrySkipPreviousAsync().and_then(|op| op.join());
+        let before = Instant::now();
+        while before.elapsed() < Duration::from_millis(1500) && session_title(&session) != first_title {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    if session_title(&session) == first_title {
+        if let Some(spot) = first_spot {
+            let _ = session
+                .TryChangePlaybackPositionAsync((spot * 1e7) as i64)
+                .and_then(|op| op.join());
+        }
+        println!("  spotify is back on its song");
+    } else {
+        println!("  spotify didn't go back to its song");
+    }
+    std::thread::sleep(Duration::from_secs(1));
+    if started_spotify {
+        emo.invoke("live-play")?;
+        wait(|| (emo.text("live-state") == "paused in spotify").then_some(())).ok_or("spotify didn't pause")?;
+    }
+    emo.select("tab-song")?;
+    std::thread::sleep(Duration::from_millis(1500));
+    Ok(())
+}
+
 /// Holds emo's window thread while the spotify tab plays at 1×, as a held title-bar button holds it,
 /// and checks that emo's sound keeps playing: emo blocks its window thread on the test's message
 /// (`WM_E2E_HOLD`, with `EMO_E2E` set). Needs a Spotify app with a song; a paused one is played and
@@ -984,6 +1562,7 @@ fn main() {
             "live" => live(&mut emo, rest, &mut checks),
             "hold" => hold(&mut emo, &mut checks),
             "retab" => retab(&mut emo, rest, &mut checks),
+            "skip" => skip(&mut emo, rest, &mut checks),
             "cpu" => cpu(&mut emo, rest),
             // The spotify tab, held still for a screenshot.
             "pose-spotify" => (|| -> Result {
