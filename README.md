@@ -30,7 +30,7 @@ emo has two tabs.
 
 Double-click a slider to reset it. **Space** plays and pauses.
 
-emo opens MP3, WAV, FLAC, AAC (M4A), OGG and Opus files, and the audio of MP4 videos. It can't open ALAC or AIFF files.
+emo opens MP3, WAV, FLAC, AIFF, AAC and ALAC (M4A), OGG and Opus files, and the audio of MP4 and WebM videos.
 
 Spotify, Apple Music and Deezer don't allow downloads, so for their links emo plays the same song from YouTube Music. The line under the title says so. If the match's length differs from the original, it adds "maybe a different version". To choose the version yourself, paste its YouTube link instead.
 
@@ -40,7 +40,7 @@ Spotify, Apple Music and Deezer don't allow downloads, so for their links emo pl
 - **Helpers:** emo downloads its helpers from GitHub into `%LOCALAPPDATA%\app.emo\bin`:
   - yt-dlp, the downloader, about 24 MB, the first time you paste a link. emo updates it at most once a day.
   - Deno, which yt-dlp needs for YouTube, the first time you paste a YouTube, Spotify, Apple Music or Deezer link. It's a 44 MB download and 97 MB on disk. emo skips it if Node.js 22 or later, or Deno, is already installed.
-- **Other data:** `%LOCALAPPDATA%\app.emo` also holds yt-dlp's cache and the window's browser data, which keeps the volume. While the spotify tab is open it holds `spotify-level.json`, Spotify's volume-mixer level, so that emo can put it back even after a crash or a power cut; the file goes once the level is back.
+- **Other data:** `%LOCALAPPDATA%\app.emo` also holds yt-dlp's cache and the song tab's volume. While the spotify tab is open it holds `spotify-level.json`, Spotify's volume-mixer level, so that emo can put it back even after a crash or a power cut; the file goes once the level is back.
 
 emo updates itself when it starts: when a newer release is out, it downloads it from GitHub, checks it, and restarts as the new version within a few seconds.
 
@@ -51,31 +51,29 @@ emo has no account, ads or tracking. It connects only to:
 
 ## Uninstall
 
-- **Installed:** Settings → Apps → Installed apps → emo → Uninstall. Tick "Delete the application data" to remove `%LOCALAPPDATA%\app.emo` too.
+- **Installed:** Settings → Apps → Installed apps → emo → Uninstall. Tick "also delete emo's data" to remove `%LOCALAPPDATA%\app.emo` too.
 - **Run without installing:** delete `emo_windows_x64.exe` and the `%LOCALAPPDATA%\app.emo` folder.
 
 ## Build
 
-You need [Rust](https://rustup.rs) and [Node.js](https://nodejs.org).
+You need [Rust](https://rustup.rs).
 
 ```
-npm ci
-npm run dev        # runs emo
-npm run build      # the installer, in src-tauri/target/release/bundle/nsis
+cargo run --release          # runs emo
 ```
+
+The installer is built after emo itself; [docs/release.md](docs/release.md) has the steps. Pushing a `v*` tag builds both on GitHub Actions and attaches them to a draft release.
 
 Tests:
 
 ```
-cd src-tauri
 cargo test
-cd ..
-node tests/e2e.mjs play <a song file>
-node tests/e2e.mjs link <a link>
+cargo run --example e2e -- play <a song file>
+cargo run --example e2e -- link <a link>
 ```
 
-Pushing a `v*` tag builds the installer and `emo_windows_x64.exe` on GitHub Actions and attaches them to a draft release. How emo works is in [docs/](docs/).
+The end-to-end scenarios are in [docs/testing.md](docs/testing.md), and how emo works is in [docs/](docs/).
 
 ## Licence
 
-emo is [MIT](LICENSE). It includes [LAME](https://lame.sourceforge.io) (LGPL-3.0) through [mp3lame-encoder](https://github.com/DoumanAsh/mp3lame-encoder), and it downloads [yt-dlp](https://github.com/yt-dlp/yt-dlp) (Unlicense) and [Deno](https://github.com/denoland/deno) (MIT).
+emo is [MIT](LICENSE). It includes [LAME](https://lame.sourceforge.io) (LGPL-3.0) through [mp3lame-encoder](https://github.com/DoumanAsh/mp3lame-encoder), [Symphonia](https://github.com/pdeljanov/Symphonia) (MPL-2.0), [opus-rs](https://github.com/restsend/opus-rs) (BSD-3-Clause) and [RustFFT](https://github.com/ejmahler/RustFFT) (MIT or Apache-2.0), and it downloads [yt-dlp](https://github.com/yt-dlp/yt-dlp) (Unlicense) and [Deno](https://github.com/denoland/deno) (MIT).

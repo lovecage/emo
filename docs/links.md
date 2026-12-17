@@ -1,20 +1,20 @@
 # Links
 
-A pasted link becomes audio in `src-tauri/src/link.rs`; the helper programs are in `src-tauri/src/tools.rs`. The window's side is `loadLink` in `ui/main.js`.
+A pasted link becomes audio in `src/link.rs`; the helper programs are in `src/tools.rs`. The window's side is `load_link` in `src/ui/app.rs`.
 
 ## The flow
 
-1. The window calls `fetch_link` with a `Channel` for status lines. A newer fetch or Cancel (`cancel_fetch`) kills the older fetch's job, and that fetch ends with the error `"cancelled"`, which the window ignores.
+1. The window runs `Fetches::fetch` on a thread, with a callback for status lines. A newer fetch, a file opened meanwhile, or Cancel (`Fetches::cancel`) kills the older fetch's job, and that fetch ends with the error `CANCELLED`, which the window ignores.
 2. `tools::ensure` downloads whichever helper is missing (see *Helpers*).
 3. A link to a DRM-locked service is turned into a YouTube Music link (see *Locked services*).
 4. yt-dlp downloads the original audio stream into the fetch's temp folder (`docs/no-leftovers.md`).
-5. emo reads the file into memory and deletes the folder. `fetch_link` returns the song's names, and the window collects the bytes with `take_audio`. The bytes come back separately because a channel message isn't ordered against the command's reply.
+5. emo reads the file into memory and deletes the folder. `fetch` returns the bytes and the song's names, and the window decodes the bytes on another thread (`docs/sound.md`).
 
 A link without `http://` or `https://` is refused. The window adds `https://` to a link pasted without it (`youtu.be/…`). Pasting a link anywhere in the window loads it, and so does dropping one.
 
 ## yt-dlp's options
 
-- `FORMAT` picks the best audio stream whose codec the window decodes (Opus, AAC, MP3, Vorbis, FLAC), then any audio stream, then any file with audio. Nothing is converted, so there is no quality loss before export.
+- `FORMAT` picks the best audio stream whose codec emo decodes (Opus, AAC, MP3, Vorbis, FLAC), then any audio stream, then any file with audio. Nothing is converted, so there is no quality loss before export.
 - `--no-playlist --playlist-items 1`: a video link with a playlist attached plays only the video, and a playlist link plays its first entry.
 - `--print after_move:emo-info …` gives the file's path and the song's names. `--progress-template` with `--progress-delta` limits progress lines to a few per second.
 - `--ignore-config`, so a user's own yt-dlp config can't change emo's downloads.
@@ -24,7 +24,7 @@ A link without `http://` or `https://` is refused. The window adds `https://` to
 ## Locked services
 
 Spotify, Apple Music and Deezer don't allow their audio to be downloaded, so emo reads each song's title, artists, album and length:
-- **Spotify:** the track page's `og:type` (must be `music.song`), `og:title`, `music:musician_description` and `music:duration` tags, and the album from `og:description` ("artists · album · Song · year"). Fixture: `src-tauri/src/fixtures/spotify-track.html`.
+- **Spotify:** the track page's `og:type` (must be `music.song`), `og:title`, `music:musician_description` and `music:duration` tags, and the album from `og:description` ("artists · album · Song · year"). Fixture: `src/fixtures/spotify-track.html`.
 - **Apple Music:** `https://itunes.apple.com/lookup?id=<song>`. The song id is the `i=` parameter of an album link, or the last part of a `/song/` link.
 - **Deezer:** `https://api.deezer.com/track/<id>`. Share links are followed to the track page first.
 
@@ -33,7 +33,7 @@ Album, playlist and artist links are refused: emo takes one song at a time. emo 
 ## Matching
 
 emo matches the way spotDL does (`spotdl/utils/matching.py`; the owner's call, 2026-12-14):
-1. **Search:** YouTube Music's own search API, the one its site uses (`YTM_SEARCH`, the web client at `YTM_CLIENT_VERSION`, the Songs filter `YTM_SONGS`), with "<artists> <title>". It's a POST through curl, its body in a file in the fetch's temp folder so titles outside the code page survive. Each result carries its title, and "artists • album • length" (`parse_songs`; fixture `src-tauri/src/fixtures/ytm-search.json`).
+1. **Search:** YouTube Music's own search API, the one its site uses (`YTM_SEARCH`, the web client at `YTM_CLIENT_VERSION`, the Songs filter `YTM_SONGS`), with "<artists> <title>". It's a POST through curl, its body in a file in the fetch's temp folder so titles outside the code page survive. Each result carries its title, and "artists • album • length" (`parse_songs`; fixture `src/fixtures/ytm-search.json`).
 2. **Score:** each result gets `TITLE_WEIGHT` × the share of title words in common (without "feat." parts), `ARTIST_WEIGHT` × the share of the song's artists found in the result's artists or title, and `LENGTH_WEIGHT` × how close its length is (full within `LENGTH_SLACK`, nothing `LENGTH_SPAN` beyond it), plus `ALBUM_BONUS` for the same album. A title with a word from `OTHER_VERSION_WORDS` ("live", "remix", "cover"…) that the song's title doesn't have is multiplied by `OTHER_VERSION`.
 3. **Choose:** the best score; a tie goes to YouTube Music's order.
 

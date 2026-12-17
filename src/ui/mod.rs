@@ -5,8 +5,9 @@ mod app;
 mod dialogs;
 mod drop;
 mod log;
-mod paint;
+pub mod paint;
 mod view;
 mod window;
 
-pub use window::run;
+pub use view::Colors;
+pub use window::{colors, dark_title_bar, run};

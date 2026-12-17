@@ -1,6 +1,6 @@
 # Updates
 
-emo updates itself when it starts, from the repo's latest GitHub release, with its own updater (the owner's call, 2026-12-14). The code is `src-tauri/src/update.rs`.
+emo updates itself when it starts, from the repo's latest GitHub release, with its own updater (the owner's call, 2026-12-14). The code is `src/update.rs`.
 
 ## On launch
 
@@ -9,9 +9,9 @@ emo updates itself when it starts, from the repo's latest GitHub release, with i
 3. When the release's version is newer than emo's own (`CARGO_PKG_VERSION`, compared as numbers), the status line says "updating emo to <version>…" and shows the download.
 4. emo downloads the release's `ASSET`, `emo_windows_x64.exe`, next to its own exe, as `<exe>.<pid>.new` (written as a part file first), and checks its SHA-256, computed with Windows' `BCryptHash`, against the `digest` GitHub lists for the file. A mismatch deletes the download, and the status line says so.
 5. A running exe can be renamed but not replaced: emo renames itself to `<exe>.<pid>.old`, renames the download to its own name, starts it, and exits. Spotify mode and the temp folders are tidied on exit as always.
-6. An installed copy (its folder is the `InstallLocation` of the `UNINSTALL_KEY` entry) gets that entry's `DisplayVersion` updated, so Windows' installed apps show the new version.
+6. An installed copy (its folder is the `InstallLocation` of the `UNINSTALL_KEY` entry, `src/setup.rs`) gets that entry's `DisplayVersion` updated, so Windows' installed apps show the new version.
 
-Every copy, installed or not, updates from the same exe: the installer puts that same program in place, with `uninstall.exe` beside it.
+Every copy, installed or not, updates from the same exe: the installer puts that same program in place (`docs/release.md`). A copy installed by the installers before 0.4.0 keeps their `uninstall.exe`, which still works.
 
 ## Leftovers
 

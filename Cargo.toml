@@ -1,9 +1,25 @@
 [package]
 name = "emo"
-version = "0.3.0"
+version = "0.4.0"
 description = "Slow down or speed up a song and add reverb"
 edition = "2021"
 license = "MIT"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "emo"
+path = "src/main.rs"
+
+# The installer: emo.exe inside, built after it (docs/release.md).
+[[bin]]
+name = "emo-setup"
+path = "src/bin/emo-setup.rs"
+required-features = ["setup"]
+
+[features]
+setup = []
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
@@ -37,6 +53,7 @@ windows = { version = "0.62", features = [
     "Win32_System_SystemInformation",
     "Win32_System_SystemServices",
     "Win32_System_Threading",
+    "Win32_Storage_FileSystem",
     "Win32_System_Variant",
     "Win32_UI_Accessibility",
     "Win32_UI_Controls",

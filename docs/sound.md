@@ -1,36 +1,51 @@
 # Sound
 
-All sound work happens in the window, in `ui/engine.js`, with Web Audio's built-in nodes only (the owner's "as lightweight as possible", 2026-12-14).
+emo's sound is Rust, in `src/sound/`: decoding, the speed change, the reverb, playback and the export render (the owner's "convert emo to full rust", 2026-12-17).
+
+## Decoding
+
+`sound::decode` reads a whole file into memory at its own sample rate, as one or two channels (`Song`). A decoded song takes about 21 MB a minute at 44.1 kHz stereo.
+
+- Symphonia finds the container and decodes MP3, AAC-LC, ALAC, FLAC, Vorbis and PCM, in MP3, MP4 and M4A, Ogg, WebM and MKV, WAV, AIFF and CAF files.
+- Opus, in Ogg or WebM, goes through opus-rs. The header's pre-skip is dropped; in Ogg the last packet's padding too, from its granule positions. WebM passes no padding on, so a WebM Opus song keeps up to one packet of encoder padding at its end.
+- Symphonia's MP4 reader ignores edit lists, so `mp4_edit` reads the audio track's edit itself and cuts AAC's priming and padding as ffmpeg does.
+- A file Symphonia can't read goes to Windows' Media Foundation (`windows_decode.rs`): HE-AAC, which Symphonia refuses, and whatever else Windows decodes. Windows N editions without their media pack have no Media Foundation, and there such a file stays unreadable.
+- More than two channels are mixed to stereo by Web Audio's speaker rules (`to_stereo`), as the old window did: quad at half each; 5.1 with the centre and the surrounds at half power and no LFE; any other layout keeps its first two channels.
+
+Measured on 2026-12-17 against ffmpeg (`decodes_like_ffmpeg`, `docs/testing.md`), from one generated signal: MP3, FLAC, AAC in M4A and MP4, Vorbis, Opus in Ogg and WebM, ALAC, AIFF and WAV line up sample for sample at ffmpeg's lengths, the lossless ones exactly and the rest at −107 dB or below. A YouTube Opus stream: −76 dB. HE-AAC through Windows: −31 dB, the two decoders rebuilding its high band differently.
 
 ## The chain
 
-`AudioBufferSourceNode` → `volume` → `input` → `dry` → out, and `input` → `ConvolverNode` → `wet` → out. The spotify tab's worklet feeds `input` directly (`docs/live.md`).
+The player reads the song through the resampler, then a dry and a reverb path mixed with equal-power gains. The spotify tab's sound comes in at the same point (`docs/live.md`).
 
-- **Speed** is the source's `playbackRate`, so pitch follows speed: the "slowed" and "nightcore" sound. The owner chose this over a pitch-keeping switch (2026-12-14). Its range is `SPEED_MIN` to `SPEED_MAX`.
-- Chromium plays a `playbackRate` other than 1 with linear interpolation (`ProcessInterpolatedPath` in Blink's `audio_buffer_source_handler.cc`). That slightly dulls the top octave and leaves faint aliasing when sped up. The owner accepted that over an own resampler (2026-12-14).
-- **Reverb** is an equal-power mix: `dry = cos(amount·π/2)`, `wet = sin(amount·π/2)`. Live changes glide over `MIX_SMOOTHING`, so a moving slider makes no zipper noise.
-- The convolver is connected only while the reverb is above 0, so it costs no CPU when off.
+- **Speed:** `resample::Resampler` reads `speed × file rate ÷ output rate` source frames per output frame, so pitch follows speed: the "slowed" and "nightcore" sound. The owner chose this over a pitch-keeping switch (2026-12-14). Its range is `SPEED_MIN` to `SPEED_MAX`.
+- The resampler is a Kaiser-windowed sinc (`RESAMPLE_BETA`) with `RESAMPLE_ZEROS` zero crossings a side, read from a table of `RESAMPLE_PHASES` steps per crossing. Its cutoff sits at `RESAMPLE_CUTOFF` of the lower of the two Nyquist frequencies, so a sped-up song, or a file above the output's rate, doesn't alias. Each output frame is scaled by its weights' sum, so the bass keeps its level exactly. At 1× on a file at the output's rate, samples pass through untouched. It replaced Chromium's linear interpolation, which dulled the top octave (the owner's pick, 2026-12-17).
+- **Reverb** is an equal-power mix: `dry = cos(amount·π/2)`, `wet = sin(amount·π/2)`. Changes glide with a time constant of `MIX_SMOOTHING`, so a moving slider makes no zipper noise.
+- The convolver runs only while the reverb is on, or while its gain or tail fades out. At 0 its input is cut and its tail plays out, as the old window disconnected it.
 - Reverb comes after the speed change, so the hall's tail is never slowed down.
-- **Volume** is the song tab's own `GainNode`, heard as the square of the slider's value, which is closer to how loudness feels. It is for listening only: `render()` builds its own chain without it, so an export is the same at any volume. The window remembers it between launches in its local storage. The spotify tab has no volume of its own: Spotify's own slider sets it (the owner's call, 2026-12-14).
+- **Volume** is the song tab's own gain, heard as the square of the slider's value, which is closer to how loudness feels. It is for listening only: export leaves it out. emo keeps it in the file `volume` in its app-data folder, written when the slider is let go. The spotify tab has no volume of its own: Spotify's own slider sets it (the owner's call, 2026-12-14).
 
 ## The hall
 
-`impulseChannels()` builds the impulse response once per sample rate:
+`reverb::impulse` builds the impulse response once per sample rate:
 - Two channels of seeded noise (`REVERB_SEED`), which keeps the stereo wide and makes every build identical. Export therefore gets the same hall as playback.
 - A one-pole low-pass closes from `REVERB_DARK + REVERB_BRIGHT` towards `REVERB_DARK` over `REVERB_DARKEN`, so treble dies faster than bass.
 - Envelope: silent for `REVERB_PREDELAY`, ramps in over `REVERB_ATTACK`, decays 60 dB over `REVERB_DECAY`, and fades out over the last `REVERB_FADE` of `REVERB_LENGTH`.
 - It is scaled by the unfiltered noise's energy, so frequencies under the low-pass pass at unity gain: the wet path is about as loud as the dry one. Scaling by the filtered energy would make the wet path louder for bass-heavy music.
+- Its values match the old window's `impulseChannels` to 1e-5 (`builds_the_windows_hall`).
+
+Playback convolves in uniformly partitioned segments, their partition size growing `LIVE_BLOCK_GROWTH` times along the impulse up to `LIVE_BLOCK_MAX`. A partition of size b starts b frames into the impulse, and the first is no longer than the hall's silent start (`REVERB_PREDELAY`), so each partition's output is ready before it's heard: the reverb adds no delay and equals plain convolution. Two real channels share each complex FFT. Export convolves in partitions of `OFFLINE_BLOCK`, split across threads.
+
+Measured on 2026-12-17, release build: the live reverb takes 0.54% of one core, and its slowest 10 ms chunk took 2 ms, well inside the player's buffer (`BUFFER_DURATION`).
 
 ## Playback
 
-- A source node plays once, so play, seek and resume each start a new one at `offset`.
-- `position` is `offset + (currentTime − startedAt) · speed`, re-anchored at every speed change.
+`player::Player` runs one audio thread, in Windows' "Pro Audio" scheduling class.
+- It plays into Windows' default output device with WASAPI in shared mode, 32-bit float stereo at the device's own rate, filling the stream's buffer (`BUFFER_DURATION`) each time Windows asks.
+- It follows the default device as it changes, and survives the device's removal. With no device it keeps time by rendering into nothing, and looks for one every `NO_DEVICE_RETRY`.
+- After `IDLE_STOP` with nothing playing and the reverb's tail gone, it stops the stream so the device can sleep, and starts it again on play.
+- The window sends commands (load, play, pause, seek, speed, reverb, volume, the spotify tab's ring) through a channel and wakes the thread with an event; the thread reports the position and whether it plays. Until the thread has taken a command, the window shows the state that command sets, as Web Audio's state did.
+- Play at the song's end starts it over, and so does a seek to the very end while playing, as before.
 - The times on screen are as heard: song seconds divided by the speed.
 
-## File formats
-
-`decodeAudioData` decodes the whole file into memory. Measured in emo's window on 2026-12-14, from files made with ffmpeg:
-- Loads: MP3, WAV, FLAC, AAC in M4A, Ogg Vorbis, Opus (Ogg and WebM), and the AAC audio of an MP4 video.
-- Fails, with an error message: ALAC in M4A, and AIFF.
-
-A decoded song takes 23 MB per minute (48 kHz, stereo, 32-bit float).
+Measured on 2026-12-17 on the default device, at volume 0 (`plays_on_the_device_in_real_time`): 48 kHz output, the song's clock in real time at 1× and 0.5×, pause, seek and the song's end.

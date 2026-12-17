@@ -2,7 +2,7 @@
 //! (docs/live.md). One worker thread owns the capture, Spotify's mixer level and its media
 //! session; a feeder thread moves the sound into the ring the player reads (ring.rs).
 
-mod capture;
+pub mod capture;
 mod join;
 mod media;
 mod mixer;

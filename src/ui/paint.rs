@@ -6,20 +6,20 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 use windows::core::{Interface, HSTRING, PCWSTR};
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN,
     D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_F, D2D_SIZE_U,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateFactory, ID2D1Factory1, ID2D1HwndRenderTarget, ID2D1LinearGradientBrush, ID2D1PathGeometry,
-    ID2D1RenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ARC_SEGMENT,
-    D2D1_ARC_SIZE_LARGE, D2D1_ARC_SIZE_SMALL, D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_CUSTOM,
-    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED,
-    D2D1_GAMMA_2_2, D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_LINE_JOIN_MITER,
-    D2D1_LINE_JOIN_ROUND, D2D1_PRESENT_OPTIONS_NONE, D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
-    D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES1, D2D1_STROKE_TRANSFORM_TYPE_NORMAL,
-    D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
+    D2D1CreateFactory, ID2D1DCRenderTarget, ID2D1Factory1, ID2D1HwndRenderTarget, ID2D1LinearGradientBrush,
+    ID2D1PathGeometry, ID2D1RenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+    D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE, D2D1_ARC_SIZE_SMALL, D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_ROUND,
+    D2D1_DASH_STYLE_CUSTOM, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA_2_2, D2D1_HWND_RENDER_TARGET_PROPERTIES,
+    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_LINE_JOIN_MITER, D2D1_LINE_JOIN_ROUND, D2D1_PRESENT_OPTIONS_NONE,
+    D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES1,
+    D2D1_STROKE_TRANSFORM_TYPE_NORMAL, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteFontCollection, IDWriteInlineObject, IDWriteTextFormat,
@@ -31,6 +31,7 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows::Win32::Graphics::Gdi::HDC;
 use windows_numerics::{Matrix3x2, Vector2};
 
 /// Straight-alpha RGBA.
@@ -216,6 +217,25 @@ impl Icon {
 /// The units the icons' paths are drawn in.
 const ICON_BOX: f32 = 24.0;
 
+enum Target {
+    Window(ID2D1HwndRenderTarget),
+    Context(ID2D1DCRenderTarget),
+}
+
+/// An opaque target, so text gets ClearType, as Chromium drew it.
+fn properties(dpi: f32) -> D2D1_RENDER_TARGET_PROPERTIES {
+    D2D1_RENDER_TARGET_PROPERTIES {
+        r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
+        pixelFormat: D2D1_PIXEL_FORMAT {
+            format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            alphaMode: D2D1_ALPHA_MODE_IGNORE,
+        },
+        dpiX: dpi,
+        dpiY: dpi,
+        ..Default::default()
+    }
+}
+
 #[derive(Hash, PartialEq, Eq)]
 struct LayoutKey {
     text: String,
@@ -237,8 +257,9 @@ pub struct Painter {
     dash: ID2D1StrokeStyle,
     round: ID2D1StrokeStyle,
     icons: HashMap<Icon, (Option<ID2D1PathGeometry>, Option<ID2D1PathGeometry>)>,
-    /// The window's render target and what lives on it.
-    target: Option<ID2D1HwndRenderTarget>,
+    /// The render target and what lives on it: a window's, or a device context's for a control
+    /// that Windows asks emo to paint.
+    target: Option<Target>,
     brushes: RefCell<HashMap<[u32; 4], ID2D1SolidColorBrush>>,
     glow: Option<ID2D1LinearGradientBrush>,
     pub glow_colors: (Color, Color),
@@ -311,19 +332,9 @@ impl Painter {
     /// is nothing to draw on.
     pub fn begin(&mut self, hwnd: HWND, size: (u32, u32), dpi: f32) -> bool {
         unsafe {
-            if self.target.is_none() {
+            if !matches!(self.target, Some(Target::Window(_))) {
                 let made = self.d2d.CreateHwndRenderTarget(
-                    &D2D1_RENDER_TARGET_PROPERTIES {
-                        r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
-                        pixelFormat: D2D1_PIXEL_FORMAT {
-                            format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                            // Opaque, so text gets ClearType, as Chromium drew it.
-                            alphaMode: D2D1_ALPHA_MODE_IGNORE,
-                        },
-                        dpiX: dpi,
-                        dpiY: dpi,
-                        ..Default::default()
-                    },
+                    &properties(dpi),
                     &D2D1_HWND_RENDER_TARGET_PROPERTIES {
                         hwnd,
                         pixelSize: D2D_SIZE_U {
@@ -334,11 +345,11 @@ impl Painter {
                     },
                 );
                 let Ok(target) = made else { return false };
-                self.target = Some(target);
-                self.brushes.borrow_mut().clear();
-                self.glow = None;
+                self.set_target(Target::Window(target));
             }
-            let target = self.target.as_ref().unwrap();
+            let Some(Target::Window(target)) = &self.target else {
+                return false;
+            };
             let current = target.GetPixelSize();
             if current.width != size.0 || current.height != size.1 {
                 let _ = target.Resize(&D2D_SIZE_U {
@@ -346,6 +357,38 @@ impl Painter {
                     height: size.1,
                 });
             }
+        }
+        self.start(dpi)
+    }
+
+    /// Starts a frame on a device context, over `rect` in its pixels.
+    pub fn begin_dc(&mut self, dc: HDC, rect: RECT, dpi: f32) -> bool {
+        unsafe {
+            if !matches!(self.target, Some(Target::Context(_))) {
+                let Ok(target) = self.d2d.CreateDCRenderTarget(&properties(dpi)) else {
+                    return false;
+                };
+                self.set_target(Target::Context(target));
+            }
+            let Some(Target::Context(target)) = &self.target else {
+                return false;
+            };
+            if target.BindDC(dc, &rect).is_err() {
+                return false;
+            }
+        }
+        self.start(dpi)
+    }
+
+    fn set_target(&mut self, target: Target) {
+        self.target = Some(target);
+        self.brushes.borrow_mut().clear();
+        self.glow = None;
+    }
+
+    fn start(&mut self, dpi: f32) -> bool {
+        unsafe {
+            let target = self.target();
             target.SetDpi(dpi, dpi);
             if self.glow.is_none() {
                 let stops = [
@@ -363,7 +406,7 @@ impl Painter {
                 else {
                     return false;
                 };
-                self.glow = target
+                let glow = target
                     .CreateLinearGradientBrush(
                         &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
                             startPoint: Vector2::new(0.0, 0.0),
@@ -373,18 +416,22 @@ impl Painter {
                         &collection,
                     )
                     .ok();
+                self.glow = glow;
             }
+            let target = self.target();
             target.BeginDraw();
             target.SetTransform(&Matrix3x2::identity());
-            self.frame.set(self.frame.get() + 1);
-            true
         }
+        self.frame.set(self.frame.get() + 1);
+        true
     }
 
     /// Ends the frame. A lost device drops the target, to be made again next frame.
     pub fn end(&mut self) {
-        let Some(target) = &self.target else { return };
-        if unsafe { target.EndDraw(None, None) }.is_err() {
+        if self.target.is_none() {
+            return;
+        }
+        if unsafe { self.target().EndDraw(None, None) }.is_err() {
             self.target = None;
         }
         // Layouts not drawn this frame go.
@@ -399,7 +446,10 @@ impl Painter {
     }
 
     fn target(&self) -> &ID2D1RenderTarget {
-        self.target.as_ref().expect("drawing happens between begin and end")
+        match self.target.as_ref().expect("drawing happens between begin and end") {
+            Target::Window(t) => t,
+            Target::Context(t) => t,
+        }
     }
 
     fn solid(&self, color: Color) -> ID2D1SolidColorBrush {

@@ -1,6 +1,6 @@
 # Full Rust
 
-**Status (2026-12-17):** phase 1 of 5 built (`src-tauri/src/sound/`, not yet wired to the window); phase 2, the window, under way.
+**Status (2026-12-17):** phases 1 to 4 built: the sound, the window, the wiring and the release side; phase 5, the test pass with sound, under way.
 
 emo drops its HTML window and WebView2: the sound and the window are Rust. None of emo's own code is HTML, CSS or JavaScript, and Node leaves the build. LAME stays C.
 
@@ -54,6 +54,13 @@ The capture, the join and the worker stay. The feeder moves sound from `join::St
 - Release build: 7.5 minutes of output at 0.8× with 35% reverb render in 1.15 s. The live reverb takes 0.54% of one core; its slowest 10 ms chunk took 2 ms.
 - The player on the default device at volume 0: 48 kHz, its clock in real time at 1× and 0.5×, pause, seek and the song's end.
 
+### Phases 2 to 4, on 2026-12-17
+
+- Phases 2 and 3 were built together: the window needed links, export, updates and Spotify mode without Tauri to build at all.
+- The window matches 0.3.0's, screenshot to screenshot, with no song and with a song in. ClearType needed an opaque render target; the select's arrow is Chromium's chevron.
+- The installer test (`e2e setup`, in a test folder) passed: install, shortcuts, the installed-apps entry, install again over a running emo, uninstall with the data.
+- Release build: emo.exe 3.0 MB, the installer 3.3 MB; idle, one process at 73 MB private memory, the window up 67 ms after start.
+
 ## Phases
 
 1. The sound in Rust: decode, resampler, reverb, player, export render, with unit tests and an Opus check against ffmpeg.
@@ -64,5 +71,5 @@ The capture, the join and the worker stay. The feeder moves sound from `join::St
 
 ## Open
 
-- Me: phases 2 to 5.
+- Me: phase 5: the end-to-end runs with sound (formats, play, link, render, live, hold), the spotify tab's screenshots against 0.3.0, the CPU while playing.
 - The owner: a listen to the sinc resampler and the new window once phase 5 is done.

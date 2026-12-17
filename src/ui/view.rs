@@ -154,22 +154,50 @@ impl Id {
 pub enum Look {
     Logo,
     TabStrip,
-    Tab { label: &'static str, selected: bool },
-    LinkBox { focused: bool },
-    GlowButton { label: &'static str, enabled: bool },
+    Tab {
+        label: &'static str,
+        selected: bool,
+    },
+    LinkBox {
+        focused: bool,
+    },
+    GlowButton {
+        label: &'static str,
+        enabled: bool,
+    },
     FolderButton,
-    Drop { lit: bool },
-    Label { text: String, layout: Text, color: Color },
-    TextButton { label: &'static str },
+    /// `lit`: how far the hover highlight has faded in, 0 to 1.
+    Drop {
+        lit: f32,
+    },
+    Label {
+        text: String,
+        layout: Text,
+        color: Color,
+    },
+    TextButton {
+        label: &'static str,
+    },
     Bar(Bar),
     Panel,
     Speaker,
-    Slider { fraction: f32 },
-    Play { playing: bool },
-    Select { label: &'static str },
+    Slider {
+        fraction: f32,
+    },
+    Play {
+        playing: bool,
+    },
+    Select {
+        label: &'static str,
+    },
     Menu,
-    MenuItem { label: &'static str, lit: bool },
-    Dot { paused: bool },
+    MenuItem {
+        label: &'static str,
+        lit: bool,
+    },
+    Dot {
+        paused: bool,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -340,7 +368,7 @@ impl Builder<'_> {
                 Some(Id::Drop),
                 Rect::new(left, y, inner, h),
                 Look::Drop {
-                    lit: app.hover == Some(Id::Drop) || app.dragging_over,
+                    lit: app.drop_lit.value(),
                 },
                 "drop a song here or open a file",
             );
@@ -394,7 +422,10 @@ impl Builder<'_> {
                 );
             }
             y += text_h;
-            if let Some(bar) = status.bar() {
+            if let Some(mut bar) = status.bar() {
+                if let Bar::Fill(_) = bar {
+                    bar = Bar::Fill(app.bar_fill.value());
+                }
                 y += STATUS_GAP;
                 self.push(None, Rect::new(left, y, inner, BAR), Look::Bar(bar), "");
                 y += BAR;
@@ -801,10 +832,10 @@ pub fn paint(
                 painter.icon(Icon::Folder, icon, c.muted, ICON_STROKE);
             }
             Look::Drop { lit } => {
-                if *lit {
-                    painter.fill(r, DROP_RADIUS, Paint::Solid(c.drop_hover));
+                if *lit > 0.0 {
+                    painter.fill(r, DROP_RADIUS, Paint::Solid(mix(c.background, c.drop_hover, *lit)));
                 }
-                painter.border(r, DROP_RADIUS, if *lit { c.focus } else { c.line }, true);
+                painter.border(r, DROP_RADIUS, mix(c.line, c.focus, *lit), true);
                 // "drop a song here or open a file", the last three words underlined.
                 let lead = "drop a song here or ";
                 let link = "open a file";
@@ -981,20 +1012,31 @@ fn focus_ring(painter: &Painter, element: &Element, r: Rect, c: &Colors) {
     painter.border(ring.inset(1.0), radius + FOCUS_RING - 1.0, c.glow.0, false);
 }
 
-/// CSS's `ease-in-out` timing curve, cubic-bezier(0.42, 0, 0.58, 1).
-fn ease_in_out(t: f32) -> f32 {
-    // Solve x(s) = t for s by bisection, then take y(s).
-    let bezier = |s: f32, a: f32, b: f32| 3.0 * (1.0 - s) * (1.0 - s) * s * a + 3.0 * (1.0 - s) * s * s * b + s * s * s;
+/// A CSS timing curve, `cubic-bezier(p1.0, p1.1, p2.0, p2.1)`, at `t` from 0 to 1.
+pub fn bezier(t: f32, p1: (f32, f32), p2: (f32, f32)) -> f32 {
+    let curve = |s: f32, a: f32, b: f32| 3.0 * (1.0 - s) * (1.0 - s) * s * a + 3.0 * (1.0 - s) * s * s * b + s * s * s;
+    // Find s where the curve's x is t, by bisection, then take its y.
     let (mut lo, mut hi) = (0.0f32, 1.0f32);
     for _ in 0..20 {
         let mid = (lo + hi) / 2.0;
-        if bezier(mid, 0.42, 0.58) < t {
+        if curve(mid, p1.0, p2.0) < t {
             lo = mid;
         } else {
             hi = mid;
         }
     }
-    bezier((lo + hi) / 2.0, 0.0, 1.0)
+    curve((lo + hi) / 2.0, p1.1, p2.1)
+}
+
+/// CSS's `ease-in-out`.
+fn ease_in_out(t: f32) -> f32 {
+    bezier(t, (0.42, 0.0), (0.58, 1.0))
+}
+
+/// `a` turned `share` of the way into `b`.
+fn mix(a: Color, b: Color, share: f32) -> Color {
+    let s = share.clamp(0.0, 1.0);
+    [0, 1, 2, 3].map(|i| a[i] + (b[i] - a[i]) * s)
 }
 
 #[cfg(test)]

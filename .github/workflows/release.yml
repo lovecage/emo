@@ -1,8 +1,8 @@
 name: Release
 
-# Pushing a tag like v0.1.0 builds the installer and the plain emo_windows_x64.exe on
-# Windows and attaches both to a draft release, which is published by hand after a check.
-# A full run took 11.6 minutes on 2026-12-14: 4.5 for the tests, 6.7 for the release build.
+# Pushing a tag like v0.4.0 builds emo_windows_x64.exe and the installer on Windows and attaches both
+# to a draft release, which is published by hand after a check. The tag's version must be the one in
+# Cargo.toml: the installer writes it into Windows' installed apps, and the updater compares it.
 on:
   push:
     tags: ['v*']
@@ -15,17 +15,28 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
-      - run: npm ci
-      - run: cargo test --manifest-path src-tauri/Cargo.toml
-      - uses: tauri-apps/tauri-action@v1
+      - run: cargo test
+      - run: cargo build --release --bin emo
+      # The installer carries emo.exe, so it's built after it.
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          $env:EMO_EXE = "$PWD\target\release\emo.exe"
+          cargo build --release --bin emo-setup --features setup
+      - name: Draft the release
+        shell: pwsh
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          tagName: ${{ github.ref_name }}
-          releaseName: emo ${{ github.ref_name }}
-          releaseBody: |
-            Download the `-setup.exe` to install emo, or `emo_windows_x64.exe` to run it without installing.
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $version = $tag.TrimStart('v')
+          $cargo = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
+          if ($cargo -ne $version) { throw "the tag is $version but Cargo.toml says $cargo" }
+          Copy-Item target\release\emo.exe emo_windows_x64.exe
+          Copy-Item target\release\emo-setup.exe "emo_${version}_x64-setup.exe"
+          $notes = @"
+          Download the ``-setup.exe`` to install emo, or ``emo_windows_x64.exe`` to run it without installing.
 
-            Windows may say "Windows protected your PC", because emo isn't code-signed. Click **More info**, then **Run anyway**.
-          releaseDraft: true
-          uploadPlainBinary: true
+          Windows may say "Windows protected your PC", because emo isn't code-signed. Click **More info**, then **Run anyway**.
+          "@
+          gh release create $tag --draft --title "emo $tag" --notes $notes emo_windows_x64.exe "emo_${version}_x64-setup.exe"

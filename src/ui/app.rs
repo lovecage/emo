@@ -25,6 +25,9 @@ use super::view::Id;
 const VOLUME_FILE: &str = "volume";
 /// The spotify tab's speed stops at 1×: emo can't play Spotify's sound before Spotify does.
 const LIVE_SPEED_MAX: f64 = 1.0;
+/// The drop zone's hover fade and the progress bar's growth, in seconds, as the page's CSS had them.
+const DROP_FADE: f32 = 0.15;
+const BAR_GROWTH: f32 = 0.2;
 /// How often the spotify tab's "behind" line is brought up to date, in seconds.
 pub const LIVE_TICK: f64 = 0.25;
 /// What a slider's arrow keys move it by, as a share of its range.
@@ -204,6 +207,9 @@ pub struct App {
     /// A file or a link is being dragged over the window.
     pub dragging_over: bool,
     pub started: Instant,
+    /// The drop zone's highlight, 0 to 1, and the status bar's fill.
+    pub drop_lit: Transition,
+    pub bar_fill: Transition,
 }
 
 impl App {
@@ -247,6 +253,22 @@ impl App {
             focus_visible: false,
             dragging_over: false,
             started: Instant::now(),
+            drop_lit: Transition::new(0.0, DROP_FADE),
+            bar_fill: Transition::new(0.0, BAR_GROWTH),
+        }
+    }
+
+    /// Points the transitions at what the state shows now; called before each frame.
+    pub fn update_transitions(&mut self) {
+        let lit = self.hover == Some(Id::Drop) || self.dragging_over;
+        self.drop_lit.set(if lit { 1.0 } else { 0.0 });
+        if let Some(Status {
+            kind: StatusKind::Progress,
+            progress: Some(p),
+            ..
+        }) = &self.status
+        {
+            self.bar_fill.set(*p as f32);
         }
     }
 
@@ -562,7 +584,9 @@ impl App {
             Id::Volume => {
                 self.volume = round2(f);
                 self.player.set_volume(self.volume);
-                let _ = std::fs::write(self.app_data.join(VOLUME_FILE), self.volume.to_string());
+                if done {
+                    let _ = std::fs::write(self.app_data.join(VOLUME_FILE), self.volume.to_string());
+                }
             }
             Id::Seek => {
                 if done {
@@ -733,9 +757,47 @@ impl App {
 
     /// Whether the window needs drawing again soon: a moving bar or a playing song.
     pub fn animating(&self) -> bool {
-        self.status.as_ref().is_some_and(|s| s.kind == StatusKind::Busy)
+        self.drop_lit.moving()
+            || self.bar_fill.moving()
+            || self.status.as_ref().is_some_and(|s| s.kind == StatusKind::Busy)
             || (self.tab == Tab::Song && self.player.playing())
             || self.seeking.is_some()
+    }
+}
+
+/// A value easing to its target over a CSS transition's time, with CSS's `ease` curve.
+pub struct Transition {
+    from: f32,
+    to: f32,
+    started: Instant,
+    seconds: f32,
+}
+
+impl Transition {
+    fn new(value: f32, seconds: f32) -> Transition {
+        Transition {
+            from: value,
+            to: value,
+            started: Instant::now(),
+            seconds,
+        }
+    }
+
+    fn set(&mut self, target: f32) {
+        if target != self.to {
+            self.from = self.value();
+            self.to = target;
+            self.started = Instant::now();
+        }
+    }
+
+    pub fn value(&self) -> f32 {
+        let t = (self.started.elapsed().as_secs_f32() / self.seconds).min(1.0);
+        self.from + (self.to - self.from) * super::view::bezier(t, (0.25, 0.1), (0.25, 1.0))
+    }
+
+    fn moving(&self) -> bool {
+        self.from != self.to && self.started.elapsed().as_secs_f32() < self.seconds
     }
 }
 

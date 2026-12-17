@@ -216,6 +216,7 @@ impl Shell {
 
     fn paint(&mut self) {
         self.app.link_focused = unsafe { GetFocus() } == self.win.edit;
+        self.app.update_transitions();
         self.relayout();
         let mut rect = RECT::default();
         unsafe {
@@ -269,9 +270,12 @@ impl Shell {
         let (x, y) = self.point(lparam);
         let hit = self.frame.hit(x, y);
         self.app.focus_visible = false;
-        // A click anywhere but the format list closes it.
+        // A click anywhere but the format list closes it, and does nothing else, as a list did.
         if self.app.format_open && !matches!(hit, Some(Id::Format | Id::FormatMp3 | Id::FormatWav)) {
             self.app.format_open = false;
+            self.app.pressed = None;
+            self.redraw();
+            return;
         }
         unsafe {
             let _ = SetFocus(Some(self.win.hwnd));
@@ -326,6 +330,7 @@ impl Shell {
         if hit != self.app.hover {
             self.app.hover = hit;
             self.update_tip(x, y);
+            self.app.update_transitions();
             self.redraw();
         }
     }
@@ -590,7 +595,7 @@ pub fn tip(element: &view::Element) -> Option<String> {
 }
 
 /// The window's colours: a Windows contrast theme's when one is on, else emo's.
-fn colors() -> Colors {
+pub fn colors() -> Colors {
     let mut contrast = HIGHCONTRASTW {
         cbSize: size_of::<HIGHCONTRASTW>() as u32,
         ..Default::default()
@@ -646,7 +651,7 @@ fn colorref(c: super::paint::Color) -> COLORREF {
 }
 
 /// Dark title bar when Windows' apps use the dark theme, as the old window had.
-fn dark_title_bar(hwnd: HWND) {
+pub fn dark_title_bar(hwnd: HWND) {
     let mut light = 1u32;
     let mut size = size_of::<u32>() as u32;
     let read = unsafe {
@@ -1051,7 +1056,9 @@ fn handle(shell: &mut Shell, message: u32, wparam: WPARAM, lparam: LPARAM) -> Op
         }
         WM_ACTIVATE => {
             if (wparam.0 & 0xFFFF) as u32 == WA_INACTIVE {
-                shell.restore_focus = Some(unsafe { GetFocus() });
+                // Only emo's own focus comes back: the window's, or the link box's.
+                let focus = unsafe { GetFocus() };
+                shell.restore_focus = (focus == shell.win.edit).then_some(focus);
             } else if let Some(focus) = shell.restore_focus.take() {
                 unsafe {
                     let _ = SetFocus(Some(focus));

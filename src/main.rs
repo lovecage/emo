@@ -1,23 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod export;
-mod link;
-mod live;
-mod sound;
-mod temp;
-mod tools;
-mod ui;
-mod update;
-
-use std::path::PathBuf;
-
-use windows::Win32::System::Com::CoTaskMemFree;
-use windows::Win32::UI::Shell::{FOLDERID_LocalAppData, SHGetKnownFolderPath, KNOWN_FOLDER_FLAG};
-
-/// emo's folder in `%LOCALAPPDATA%`; Tauri's name for it, so it carries over.
-const APP_DATA: &str = "app.emo";
-/// WebView2's data, which emo's window used until it was drawn in Rust.
-const OLD_WEBVIEW_DATA: &str = "EBWebView";
+use emo::{live, temp, tools, ui};
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -28,12 +11,16 @@ fn main() {
         }
         return;
     }
+    if args.get(1).map(String::as_str) == Some(emo::setup::UNINSTALL_FLAG) {
+        emo::setup::uninstall();
+        return;
+    }
 
     std::thread::spawn(temp::sweep);
-    let app_data = app_data();
+    let app_data = emo::app_data();
     let _ = std::fs::create_dir_all(&app_data);
     std::thread::spawn({
-        let old = app_data.join(OLD_WEBVIEW_DATA);
+        let old = app_data.join(emo::OLD_WEBVIEW_DATA);
         move || {
             let _ = std::fs::remove_dir_all(old);
         }
@@ -44,20 +31,4 @@ fn main() {
     ui::run(app_data);
     temp::Job::kill_all();
     temp::remove_own();
-}
-
-fn app_data() -> PathBuf {
-    let local = unsafe {
-        SHGetKnownFolderPath(&FOLDERID_LocalAppData, KNOWN_FOLDER_FLAG(0), None)
-            .ok()
-            .map(|path| {
-                let text = path.to_string().unwrap_or_default();
-                CoTaskMemFree(Some(path.0 as *const _));
-                PathBuf::from(text)
-            })
-    };
-    local
-        .or_else(|| std::env::var_os("LOCALAPPDATA").map(PathBuf::from))
-        .unwrap_or_else(std::env::temp_dir)
-        .join(APP_DATA)
 }

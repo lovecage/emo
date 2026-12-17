@@ -12,6 +12,7 @@ use windows::core::HSTRING;
 use windows::Win32::Security::Cryptography::{BCryptHash, BCRYPT_SHA256_ALG_HANDLE};
 use windows::Win32::System::Registry::{RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ};
 
+use crate::setup::UNINSTALL_KEY;
 use crate::temp::{self, Job};
 use crate::tools;
 
@@ -19,8 +20,6 @@ use crate::tools;
 const LATEST: &str = "https://api.github.com/repos/lovecage/emo/releases/latest";
 /// The release file every copy updates from. The installer puts the same program in place.
 const ASSET: &str = "emo_windows_x64.exe";
-/// The installer's entry in Windows' installed apps.
-const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\emo";
 /// How often a launch tries to delete the file the last update replaced, every half second,
 /// while that emo may still be closing.
 const OLD_FILE_TRIES: u32 = 20;
@@ -133,7 +132,7 @@ fn install(exe: &Path, release: &Release, progress: &mut dyn FnMut(Option<f64>))
 }
 
 /// `<exe name>.<pid>.<kind>`, next to the exe.
-fn beside(exe: &Path, kind: &str) -> PathBuf {
+pub(crate) fn beside(exe: &Path, kind: &str) -> PathBuf {
     let mut name = exe.file_name().unwrap_or_default().to_os_string();
     name.push(format!(".{}.{kind}", std::process::id()));
     exe.with_file_name(name)

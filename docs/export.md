@@ -1,14 +1,13 @@
 # Export
 
-Export button → `exportSong` in `ui/main.js` → `Player.render` in `ui/engine.js` → `export_audio` in `src-tauri/src/export.rs`.
+The export button → `App::export_to` in `src/ui/app.rs` → `sound::render` → `export::save` in `src/export.rs`.
 
 ## Steps
 
-1. `pick_save_path` shows Windows' save dialog (`rfd`) over emo's window. The suggested name comes from `exportName`: the title plus "(slowed + reverb)", "(sped up)" and so on, cleaned of characters Windows doesn't allow by `file_name`. The dialog comes first, so a cancelled export costs no render.
-2. `render` plays the song through the same chain as playback (`docs/sound.md`) in an `OfflineAudioContext`, at the playback sample rate, with `REVERB_LENGTH` of tail when the reverb is on. The context suspends at `RENDER_STEPS` points to move the progress bar.
+1. Windows' save dialog (`ui/dialogs.rs`) opens over emo's window with a suggested name from `export_name`: the title plus "(slowed + reverb)", "(sped up)" and so on, cleaned of characters Windows doesn't allow by `export::file_name`. The dialog comes first, so a cancelled export costs no render.
+2. On a thread, `sound::render` reads the whole song through the same resampler and reverb as playback (`docs/sound.md`), at the playback rate, with `REVERB_LENGTH` of tail when the reverb is on. The status line shows its progress.
 3. The render is turned down to `EXPORT_PEAK` only if it would go above it, so the reverb can't make an export clip. The tail is cut after the last sample above `EXPORT_SILENCE`.
-4. `exportBody` packs one raw body: a `u32` header length, the header JSON (`path`, `format`, `sampleRate`, `title`, `artist`) padded with spaces to a multiple of 4, then the samples as interleaved little-endian `f32`.
-5. `export_audio` converts the samples a chunk at a time while writing, so a long song isn't held twice. It writes `<name>.emo-part` and renames it over the target, so a failed save never leaves half a file at the chosen path.
+4. `export::save` writes `<name>.emo-part` and renames it over the target, so a failed save never leaves half a file at the chosen path.
 
 ## Formats
 
@@ -18,12 +17,8 @@ Export button → `exportSong` in `ui/main.js` → `Player.render` in `ui/engine
   - LAME's C code is built at `opt-level = 3` while the rest of the release build optimizes for size (`Cargo.toml`).
 - **WAV:** 16-bit PCM with triangular dither, written by `wav`. It has no tags.
 
-## Measured on 2026-12-14
+## Measured
 
-Release build, a 6-minute song at 0.8× with 35% reverb (7.5 minutes out):
-- The render took 15 to 18 s. Without reverb it took 0.3 s; the convolver is the cost.
-- Saving took 6.9 s as MP3 and 2.1 s as WAV. The 174 MB body crossing from the window to Rust is part of both.
+On 2026-12-17, release build, a 6-minute song at 0.8× with 35% reverb (7.5 minutes out): the render took 1.15 s (`times_a_long_render`). The old window took 15 to 18 s for the same, then 2.1 to 6.9 s to hand 174 MB of samples to Rust and save them (2026-12-14).
 
-Checked with ffprobe: MP3 and WAV at 48 kHz stereo, the right lengths, the tags present, and no decode errors.
-
-The release `emo.exe` is 3.39 MB.
+Checked with ffprobe on 2026-12-14, and unchanged since: MP3 and WAV at 48 kHz stereo, the right lengths, the tags present, and no decode errors.
