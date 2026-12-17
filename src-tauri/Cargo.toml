@@ -21,6 +21,7 @@ windows = { version = "0.62", features = [
     "Media_Control",
     "Win32_Foundation",
     "Win32_Media_Audio",
+    "Win32_Media_MediaFoundation",
     "Win32_Media_Multimedia",
     "Win32_Security",
     "Win32_Security_Cryptography",
@@ -31,6 +32,7 @@ windows = { version = "0.62", features = [
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_System_Variant",
+    "Win32_UI_Shell",
 ] }
 # Named for the `implement` macro, which refers to it by this name.
 windows-core = "0.62"
@@ -43,10 +45,38 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_JobObjects",
     "Win32_System_Threading",
 ] }
+# Decoding (src/sound/decode.rs). Opus goes through opus-rs, which Symphonia has no decoder for.
+symphonia = { version = "0.6", default-features = false, features = [
+    "opt-simd",
+    "all-meta",
+    "aac",
+    "adpcm",
+    "alac",
+    "flac",
+    "mp3",
+    "pcm",
+    "vorbis",
+    "aiff",
+    "caf",
+    "isomp4",
+    "mkv",
+    "ogg",
+    "wav",
+] }
+opus-rs = "0.1.42"
+# The reverb's FFT (src/sound/reverb.rs). Symphonia's SIMD code builds it already.
+rustfft = "6.4.1"
 
 # LAME's C code is built with full optimization even though the rest of the release
 # build optimizes for size, so MP3 export stays fast.
 [profile.release.package.mp3lame-sys]
+opt-level = 3
+
+# Debug builds run the audio thread and the decoders fast enough to play.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
 opt-level = 3
 
 [profile.release]

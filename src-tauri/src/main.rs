@@ -3,6 +3,7 @@
 mod export;
 mod link;
 mod live;
+mod sound;
 mod temp;
 mod tools;
 mod update;
