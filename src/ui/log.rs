@@ -1,12 +1,13 @@
-//! Lines for the end-to-end test (`examples/e2e.rs`): with `EMO_E2E` set, emo prints Spotify mode's
-//! jumps and joins as JSON, one a line, on its standard output.
+//! What the end-to-end test (`examples/e2e.rs`) gets with `EMO_E2E` set: Spotify mode's jumps and
+//! joins printed as JSON, one a line, on emo's standard output, and `WM_E2E_HOLD`, which blocks the
+//! window's thread for a while.
 
 use std::io::Write;
 use std::sync::OnceLock;
 
 use crate::live;
 
-fn on() -> bool {
+pub fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("EMO_E2E").is_some())
 }

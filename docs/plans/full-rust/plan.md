@@ -1,6 +1,6 @@
 # Full Rust
 
-**Status (2026-12-17):** phases 1 to 4 built: the sound, the window, the wiring and the release side; phase 5, the test pass with sound, under way.
+**Status (2026-12-17):** all five phases done and merged; waiting on the owner's listen.
 
 emo drops its HTML window and WebView2: the sound and the window are Rust. None of emo's own code is HTML, CSS or JavaScript, and Node leaves the build. LAME stays C.
 
@@ -54,12 +54,20 @@ The capture, the join and the worker stay. The feeder moves sound from `join::St
 - Release build: 7.5 minutes of output at 0.8× with 35% reverb render in 1.15 s. The live reverb takes 0.54% of one core; its slowest 10 ms chunk took 2 ms.
 - The player on the default device at volume 0: 48 kHz, its clock in real time at 1× and 0.5×, pause, seek and the song's end.
 
-### Phases 2 to 4, on 2026-12-17
+#### Phase 5, on 2026-12-17
+
+Release build, through UI Automation (`docs/testing.md`): `formats` (13 files, HE-AAC and WebM Opus among them, and a broken one refused), `play`, `link` (YouTube, a bare `youtu.be/` link, a 404), `render` (MP3 and WAV through the save dialog, checked with ffprobe), `live 20 1`, `live 75 0.8`, `hold` and `setup` all passed. The spotify tab matches 0.3.0's screenshot. Drawing only on change took playback from 4.3% to 1.6% of one core.
+
+## Phases 2 to 4, on 2026-12-17
 
 - Phases 2 and 3 were built together: the window needed links, export, updates and Spotify mode without Tauri to build at all.
 - The window matches 0.3.0's, screenshot to screenshot, with no song and with a song in. ClearType needed an opaque render target; the select's arrow is Chromium's chevron.
 - The installer test (`e2e setup`, in a test folder) passed: install, shortcuts, the installed-apps entry, install again over a running emo, uninstall with the data.
 - Release build: emo.exe 3.0 MB, the installer 3.3 MB; idle, one process at 73 MB private memory, the window up 67 ms after start.
+
+### Phase 5, on 2026-12-17
+
+Release build, through UI Automation (`docs/testing.md`): `formats` (13 files, HE-AAC and WebM Opus among them, and a broken one refused), `play`, `link` (YouTube, a bare `youtu.be/` link, a 404), `render` (MP3 and WAV through the save dialog, checked with ffprobe), `live 20 1`, `live 75 0.8`, `hold` and `setup` all passed. The spotify tab matches 0.3.0's screenshot. Drawing only on change took playback from 4.3% to 1.6% of one core.
 
 ## Phases
 
@@ -71,5 +79,4 @@ The capture, the join and the worker stay. The feeder moves sound from `join::St
 
 ## Open
 
-- Me: phase 5: the end-to-end runs with sound (formats, play, link, render, live, hold), the spotify tab's screenshots against 0.3.0, the CPU while playing.
-- The owner: a listen to the sinc resampler and the new window once phase 5 is done.
+- The owner: a listen to the new window and to the sinc resampler's sound, slowed and sped up; then a `v0.4.0` tag releases it (`docs/release.md`).

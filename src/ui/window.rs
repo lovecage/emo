@@ -57,6 +57,9 @@ const LIVE_TIMER: usize = 2;
 pub const WM_NEWS: u32 = WM_APP + 1;
 /// The link box asks for its Enter or Tab to be handled.
 const WM_LINK_KEY: u32 = WM_APP + 2;
+/// With `EMO_E2E` set: blocks the window's thread for `wparam` milliseconds, as a held title-bar
+/// button does, so the test can check that the sound plays on (`hold`).
+pub const WM_E2E_HOLD: u32 = WM_APP + 9;
 /// The link box's subclass id.
 const LINK_SUBCLASS: usize = 1;
 
@@ -165,6 +168,8 @@ pub struct Shell {
     pending: Option<Pending>,
     /// The focus to give back when the window is activated again.
     restore_focus: Option<HWND>,
+    /// A playing song's time and thumb place when last drawn.
+    last_transport: Option<(String, i64)>,
 }
 
 impl Shell {
@@ -338,11 +343,11 @@ impl Shell {
     fn mouse_up(&mut self, lparam: LPARAM) {
         let (x, y) = self.point(lparam);
         if let Some(id) = self.dragging.take() {
-            unsafe {
-                let _ = ReleaseCapture();
-            }
             if let Some(r) = self.rect(id) {
                 self.app.set_slider(id, slider_fraction(r, x), true);
+            }
+            unsafe {
+                let _ = ReleaseCapture();
             }
             self.redraw();
             return;
@@ -857,6 +862,7 @@ pub fn run(app_data: PathBuf) {
                 tip_for: None,
                 pending: None,
                 restore_focus: None,
+                last_transport: None,
             })
         });
         let dropper: windows::Win32::System::Ole::IDropTarget = drop::Target::new(hwnd).into();
@@ -990,8 +996,21 @@ fn handle(shell: &mut Shell, message: u32, wparam: WPARAM, lparam: LPARAM) -> Op
         WM_TIMER => {
             if wparam.0 == LIVE_TIMER {
                 shell.app.tick_live();
+                shell.redraw();
+            } else if shell.app.moving() {
+                shell.redraw();
+            } else {
+                // A playing song: drawn again once its thumb has moved a quarter of a pixel or its
+                // time has changed.
+                let steps = shell.frame.get(Id::Seek).map_or(0.0, |e| e.rect.w as f64) * shell.scale() as f64 * 4.0;
+                let now = shell.app.transport(steps);
+                if shell.last_transport.as_ref() != Some(&now) {
+                    shell.last_transport = Some(now);
+                    shell.redraw();
+                } else {
+                    shell.keep_animating();
+                }
             }
-            shell.redraw();
         }
         WM_NEWS => shell.news(),
         WM_MOUSEMOVE => shell.mouse_move(lparam),
@@ -1004,6 +1023,14 @@ fn handle(shell: &mut Shell, message: u32, wparam: WPARAM, lparam: LPARAM) -> Op
         WM_LBUTTONDOWN => shell.mouse_down(lparam, false),
         WM_LBUTTONDBLCLK => shell.mouse_down(lparam, true),
         WM_LBUTTONUP => shell.mouse_up(lparam),
+        WM_CAPTURECHANGED => {
+            // The drag ended some other way (Alt+Tab, a dialog): the slider stays where it was.
+            if let Some(id) = shell.dragging.take() {
+                let fraction = shell.app.slider_fraction(id);
+                shell.app.set_slider(id, fraction, true);
+                shell.redraw();
+            }
+        }
         WM_MOUSEWHEEL => {
             let notches = ((wparam.0 >> 16) & 0xFFFF) as i16 as f32 / WHEEL_DELTA as f32;
             shell.scroll -= notches * WHEEL_STEP;
@@ -1084,6 +1111,7 @@ fn handle(shell: &mut Shell, message: u32, wparam: WPARAM, lparam: LPARAM) -> Op
             return None;
         }
         WM_GETOBJECT => return access::get_object(shell, wparam, lparam),
+        WM_E2E_HOLD if super::log::on() => std::thread::sleep(std::time::Duration::from_millis(wparam.0 as u64)),
         WM_SETTINGCHANGE | WM_SYSCOLORCHANGE | WM_THEMECHANGED => shell.set_theme(),
         WM_QUERYENDSESSION => return Some(LRESULT(1)),
         WM_ENDSESSION => {

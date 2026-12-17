@@ -757,11 +757,21 @@ impl App {
 
     /// Whether the window needs drawing again soon: a moving bar or a playing song.
     pub fn animating(&self) -> bool {
+        self.moving() || (self.tab == Tab::Song && self.player.playing())
+    }
+
+    /// Whether something changes every frame: a transition, the busy bar, a dragged seek bar. A
+    /// playing song alone changes only its thumb and its time (`transport`).
+    pub fn moving(&self) -> bool {
         self.drop_lit.moving()
             || self.bar_fill.moving()
             || self.status.as_ref().is_some_and(|s| s.kind == StatusKind::Busy)
-            || (self.tab == Tab::Song && self.player.playing())
             || self.seeking.is_some()
+    }
+
+    /// What a playing song changes on screen: its time, and its thumb's place in `steps` per track.
+    pub fn transport(&self, steps: f64) -> (String, i64) {
+        (self.time_text(), (self.seek_fraction() * steps).round() as i64)
     }
 }
 

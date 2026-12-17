@@ -37,6 +37,8 @@ emo doesn't pause Spotify within `LIVE_EDGE` of a song's start or end, so a rewi
 
 Measured on 2026-12-14 with Spotify playing a song at 0.8× (the old window, `node tests/e2e.mjs live 75 0.8`, release build): emo's lead rose to `LIVE_LEAD_MAX`, emo paused and rewound Spotify, resumed it at `LIVE_LEAD_MIN`, and joined on the sound, twice, with no jump seen; the tab kept saying "playing from spotify". emo's own output, recorded from its WebView2 audio service over 68 s, had no 25 ms stretch more than 15 dB below the second around it. While Spotify made no sound, the joins went by timing over the silence (`Joined::Silent`). A pause and a play on emo's button, 3 s apart with 3 s held, joined on the sound with no such dip either. Leaving the tab during one of emo's pauses left Spotify playing.
 
+Measured on 2026-12-17 with the Rust player, release build (`e2e live 20 1`, `e2e live 75 0.8`, `e2e hold`): at 1× emo stayed 0.1 s behind Spotify; at 0.8× its lead rose to `LIVE_LEAD_MAX` and it made three joins, all matched on the sound (correlation 0.995 to 0.999), with no jump and no "paused in spotify" seen. With emo's window thread held for 4 s, its own sound stayed as unbroken as before: 98% of it not silence, before and during.
+
 Not measured: a skip, a seek or a pause made in Spotify's own window while slowed, Spotify Free's ads, and Spotify's crossfade setting.
 
 ## Guarding against loud bursts

@@ -11,15 +11,17 @@ Checks that need something only a development PC has are `#[ignore]`d and run by
 
 ## End to end
 
-`examples/e2e.rs` starts emo and drives it through UI Automation, as a screen reader would, then closes it. `cargo run --example e2e -- <scenario>`; `--exe <emo.exe>` tests another build (the default is the debug build). Their sound (a song's first moment; Spotify in `live` and `hold`) plays on the PC, so they run once, at the end of a piece of work.
+`examples/e2e.rs` starts emo and drives it through UI Automation, as a screen reader would, then closes it. Files go through Windows' real open and save dialogs: the path is typed into the file name box a character at a time and read back before the dialog's OK, since the save dialog ignores text set from outside and would save under its suggested name in Documents. `cargo run --example e2e -- <scenario>`; `--exe <emo.exe>` tests another build (the default is the debug build). Their sound (a song's first moment; Spotify in `live` and `hold`) plays on the PC, so they run once, at the end of a piece of work.
 
 - `formats <file>...`: opens each file through the open dialog; prints its length or emo's error.
 - `play <file>`: plays at once; the time at 1× and 0.5×; seeking; pause holds.
 - `link <url>...`: loads each link, prints each status, checks it plays at once and that `%TEMP%\emo` holds no files afterwards.
 - `render <file> <speed> <reverb> [<out.mp3|out.wav>]`: exports through the save dialog; prints the render and save times.
-- `live [<seconds> [<speed>]]`, with the Spotify app playing: the spotify tab for that long; prints each jump and join (emo prints them with `EMO_E2E` set, `ui/log.rs`) and checks the lead, the joins and that no jump or pause was seen.
-- `hold`, with the Spotify app playing: holds the close button at 1× and records emo's own sound before and during; it ends by ending emo, and Spotify mode's guard puts Spotify's level back.
+- `live [<seconds> [<speed>]]`, with a song in the Spotify app: the spotify tab for that long; prints each jump and join (emo prints them with `EMO_E2E` set, `ui/log.rs`) and checks the lead, the joins and that no jump or pause was seen.
+- `hold`, with a song in the Spotify app: at 1×, records emo's own sound, then blocks emo's window thread for `HOLD`, as a held title-bar button does (emo takes `WM_E2E_HOLD` with `EMO_E2E` set), and checks the sound plays on. A posted press on the close button doesn't hold emo's thread: Windows' button loop only runs while the mouse button is really down.
+- `live` and `hold` play a paused Spotify with emo's play button, and pause it again at the end.
+- `cpu <file> <seconds>`: plays a song at 0.8× with reverb, quietly, and prints the share of one core emo used.
 - `setup <emo-setup.exe>`: installs into a test folder (`EMO_SETUP_TEST`), installs again over a running emo, uninstalls with the data, and checks the files, shortcuts and installed-apps entry at each step. No sound.
-- `tree`: prints the window's UI Automation tree.
+- `tree`, `pose <file> <seconds>`, `pose-spotify [<seconds>]`, `save-dialog <file>`: for looking at emo: its UI Automation tree; the song tab or the spotify tab held still for a screenshot; the save dialog's elements.
 
 The song-tab scenarios turn the song tab's volume down as soon as a song is in, so only its first moment is heard, and put the volume back as it was at the end.

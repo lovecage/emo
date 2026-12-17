@@ -7,6 +7,7 @@
 //!   cargo run --example e2e -- [--exe <emo.exe>] render <file> <speed> <reverb> [<out.mp3|out.wav>]
 //!   cargo run --example e2e -- [--exe <emo.exe>] live [<seconds> [<speed>]]
 //!   cargo run --example e2e -- [--exe <emo.exe>] hold
+//!   cargo run --example e2e -- [--exe <emo.exe>] cpu <file> <seconds>
 //!   cargo run --example e2e -- [--exe <emo.exe>] tree
 //!   cargo run --example e2e -- [--exe <emo.exe>] pose <file> <seconds>
 //!   cargo run --example e2e -- setup <emo-setup.exe>
@@ -29,12 +30,13 @@ use windows::Win32::System::Variant::{VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationInvokePattern, IUIAutomationRangeValuePattern,
     IUIAutomationSelectionItemPattern, IUIAutomationTreeWalker, IUIAutomationValuePattern, TreeScope_Descendants,
-    UIA_AutomationIdPropertyId, UIA_InvokePatternId, UIA_RangeValuePatternId, UIA_SelectionItemPatternId,
-    UIA_ValuePatternId,
+    UIA_AutomationIdPropertyId, UIA_ControlTypePropertyId, UIA_EditControlTypeId, UIA_InvokePatternId,
+    UIA_RangeValuePatternId, UIA_SelectionItemPatternId, UIA_ValuePatternId,
 };
+use windows::Win32::UI::Controls::EM_SETSEL;
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, SendMessageTimeoutW,
-    SMTO_ABORTIFHUNG, WM_COMMAND, WM_NULL,
+    SendMessageW, SMTO_ABORTIFHUNG, WM_CHAR, WM_COMMAND, WM_GETTEXT, WM_NULL,
 };
 
 const DEFAULT_EXE: &str = "target/debug/emo.exe";
@@ -44,6 +46,8 @@ const WAIT: Duration = Duration::from_secs(20);
 const LINK_WAIT: Duration = Duration::from_secs(300);
 /// The rate emo's own sound is recorded at for `hold`.
 const RECORD_RATE: u32 = 48_000;
+/// How long `hold` holds emo's window thread.
+const HOLD: Duration = Duration::from_secs(4);
 /// A recorded sample below this is silence.
 const SILENT: f32 = 1e-4;
 
@@ -221,20 +225,55 @@ impl Emo {
         let dialog = wait(|| window_of(self.child.id(), "#32770")).ok_or("no file dialog")?;
         unsafe {
             let element = self.automation.ElementFromHandle(dialog).map_err(|e| e.to_string())?;
-            // The file name box: an edit inside a combo box with the same id.
+            // The file name box: a combo box with an edit inside.
             let combo = wait(|| boxes.iter().find_map(|id| self.element(&element, id))).ok_or("no file name box")?;
-            let id = combo.CurrentAutomationId().map_err(|e| e.to_string())?.to_string();
-            let edit = self.element(&combo, &id).unwrap_or(combo);
-            let name: IUIAutomationValuePattern = edit
-                .GetCurrentPatternAs(UIA_ValuePatternId)
+            let is_edit = self
+                .automation
+                .CreatePropertyCondition(UIA_ControlTypePropertyId, &i32_variant(UIA_EditControlTypeId.0))
                 .map_err(|e| e.to_string())?;
+            let edit = combo.FindFirst(TreeScope_Descendants, &is_edit).unwrap_or(combo);
+            // Typed, a character at a time: the save dialog ignores text set from outside.
+            let mut box_ = edit.CurrentNativeWindowHandle().map_err(|e| e.to_string())?;
+            if box_.is_invalid() {
+                box_ = combo_edit(dialog).ok_or("no edit control in the file name box")?;
+            }
             let path = file.to_string_lossy().trim_start_matches(r"\\?\").to_string();
-            name.SetValue(&BSTR::from(path)).map_err(|e| e.to_string())?;
+            SendMessageW(box_, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+            for unit in path.encode_utf16() {
+                SendMessageW(box_, WM_CHAR, Some(WPARAM(unit as usize)), Some(LPARAM(1)));
+            }
+            // Only the path typed: anything else would save or open somewhere else.
+            // Asked of the box itself: GetWindowText can't read another program's edit control.
+            let mut text = [0u16; 1024];
+            let length = SendMessageW(
+                box_,
+                WM_GETTEXT,
+                Some(WPARAM(text.len())),
+                Some(LPARAM(text.as_mut_ptr() as isize)),
+            )
+            .0 as usize;
+            let typed = String::from_utf16_lossy(&text[..length]);
+            if typed != path {
+                let _ = PostMessageW(Some(dialog), WM_COMMAND, WPARAM(2), LPARAM(0));
+                return Err(format!("the file name box says {typed:?}, not the path"));
+            }
             // The dialog's OK, as Enter in the file name box sends it.
             PostMessageW(Some(dialog), WM_COMMAND, WPARAM(1), LPARAM(0)).map_err(|e| e.to_string())?;
         }
         wait(|| window_of(self.child.id(), "#32770").is_none().then_some(()))
             .ok_or_else(|| "the file dialog stayed open".into())
+    }
+
+    /// In the spotify tab: when Spotify is paused, plays it with emo's play button, as a user would.
+    /// Returns whether it did, so the test can pause it again and leave Spotify as it found it.
+    fn start_spotify(&self) -> Result<bool> {
+        let state = wait(|| Some(self.text("live-state")).filter(|s| !s.is_empty())).ok_or("spotify isn't open")?;
+        if state != "paused in spotify" {
+            return Ok(false);
+        }
+        self.invoke("live-play")?;
+        wait(|| (self.text("live-state") == "playing from spotify").then_some(())).ok_or("spotify didn't start")?;
+        Ok(true)
     }
 
     /// emo's printed lines since `from`.
@@ -281,6 +320,20 @@ fn wait_for<T>(limit: Duration, mut f: impl FnMut() -> Option<T>) -> Option<T> {
     }
 }
 
+fn i32_variant(value: i32) -> VARIANT {
+    VARIANT {
+        Anonymous: VARIANT_0 {
+            Anonymous: ManuallyDrop::new(VARIANT_0_0 {
+                vt: windows::Win32::System::Variant::VT_I4,
+                wReserved1: 0,
+                wReserved2: 0,
+                wReserved3: 0,
+                Anonymous: VARIANT_0_0_0 { lVal: value },
+            }),
+        },
+    }
+}
+
 fn text_variant(text: &str) -> VARIANT {
     VARIANT {
         Anonymous: VARIANT_0 {
@@ -309,6 +362,35 @@ unsafe fn show(walker: &IUIAutomationTreeWalker, element: &IUIAutomationElement,
             child = walker.GetNextSiblingElement(&c).ok();
         }
     }
+}
+
+/// The dialog's file name box as a Windows edit control: the edit inside its combo box.
+fn combo_edit(dialog: HWND) -> Option<HWND> {
+    unsafe extern "system" fn each(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        unsafe {
+            let found = &mut *(lparam.0 as *mut Option<HWND>);
+            let class = |h: HWND| {
+                let mut name = [0u16; 32];
+                let length = GetClassNameW(h, &mut name);
+                String::from_utf16_lossy(&name[..length as usize])
+            };
+            let parent = windows::Win32::UI::WindowsAndMessaging::GetParent(hwnd).unwrap_or_default();
+            if class(hwnd) == "Edit" && class(parent) == "ComboBox" && IsWindowVisible(hwnd).as_bool() {
+                *found = Some(hwnd);
+                return false.into();
+            }
+            true.into()
+        }
+    }
+    let mut found = None;
+    unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::EnumChildWindows(
+            Some(dialog),
+            Some(each),
+            LPARAM(&mut found as *mut _ as isize),
+        );
+    }
+    found
 }
 
 /// A visible top-level window of process `pid` with window class `class`.
@@ -486,7 +568,7 @@ fn render(emo: &mut Emo, args: &[String], checks: &mut Checks) -> Result {
     emo.set("reverb", reverb.parse().map_err(|_| "reverb")?)?;
     emo.set_value("format", format)?;
     emo.invoke("export")?;
-    emo.fill_dialog(&["1001", "1148"], &out)?;
+    emo.fill_dialog(&["FileNameControlHost"], &out)?;
     let started = Instant::now();
     let mut rendered = None;
     let status = wait_for(Duration::from_secs(120), || {
@@ -518,12 +600,14 @@ fn render(emo: &mut Emo, args: &[String], checks: &mut Checks) -> Result {
 /// Opens the spotify tab at `speed` for `seconds`, then goes back to the song tab. Prints each jump
 /// and join with what emo saw as it comes, what the tab shows when that changes, and how far behind
 /// it is every 10 s. Slowed down, emo should pause and rewind Spotify to stay within its lead, and
-/// join over the fades on the sound. Needs a Spotify app that plays; prints no song names.
+/// join over the fades on the sound. Needs a Spotify app with a song; a paused one is played with
+/// emo's button and paused again at the end. Prints no song names.
 fn live(emo: &mut Emo, args: &[String], checks: &mut Checks) -> Result {
     let seconds: u64 = args.first().and_then(|s| s.parse().ok()).unwrap_or(8);
     let speed: f64 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(1.0);
     let printed = emo.lines.lock().unwrap().len();
     emo.select("tab-spotify")?;
+    let started_spotify = emo.start_spotify()?;
     emo.set("live-speed", speed)?;
     let (mut songs, mut paused, mut most) = (0, 0, 0.0f64);
     let (mut last_title, mut last_state, mut shown) = (String::new(), String::new(), String::new());
@@ -591,19 +675,23 @@ fn live(emo: &mut Emo, args: &[String], checks: &mut Checks) -> Result {
             &format!("stays within its lead: at most {most:.1} s behind"),
         );
     }
+    if started_spotify {
+        emo.invoke("live-play")?;
+        wait(|| (emo.text("live-state") == "paused in spotify").then_some(())).ok_or("spotify didn't pause")?;
+    }
     emo.select("tab-song")?;
     std::thread::sleep(Duration::from_millis(1500));
     Ok(())
 }
 
-/// Presses the title bar's close button and holds it while the spotify tab plays at 1×, and checks
-/// that emo's sound keeps playing. The press is posted to the window; Windows' button loop then holds
-/// emo's main thread, so the run ends by ending emo, and Spotify mode's guard puts Spotify's level
-/// back. At 1× emo never pauses Spotify. Needs a Spotify app that plays.
+/// Holds emo's window thread while the spotify tab plays at 1×, as a held title-bar button holds it,
+/// and checks that emo's sound keeps playing: emo blocks its window thread on the test's message
+/// (`WM_E2E_HOLD`, with `EMO_E2E` set). Needs a Spotify app with a song; a paused one is played and
+/// paused again at the end.
 fn hold(emo: &mut Emo, checks: &mut Checks) -> Result {
     use emo::live::capture::Capture;
     emo.select("tab-spotify")?;
-    wait(|| (emo.text("live-state") == "playing from spotify").then_some(())).ok_or("spotify isn't playing")?;
+    let started_spotify = emo.start_spotify()?;
     let capture = Capture::start(emo.child.id(), RECORD_RATE)?;
     // Records `seconds` of emo's own sound; returns the share of it that isn't silence.
     let record = |seconds: f64| -> f64 {
@@ -622,9 +710,9 @@ fn hold(emo: &mut Emo, checks: &mut Checks) -> Result {
     };
     wait(|| (record(0.5) > 0.5).then_some(())).ok_or("no sound came in: is Spotify playing?")?;
     let before = record(2.0);
-    // WM_NCLBUTTONDOWN on HTCLOSE.
+    // `WM_E2E_HOLD` (WM_APP + 9): emo's window thread sleeps through the recording.
     unsafe {
-        let _ = PostMessageW(Some(emo.hwnd), 0xA1, WPARAM(20), LPARAM(0));
+        let _ = PostMessageW(Some(emo.hwnd), 0x8000 + 9, WPARAM(HOLD.as_millis() as usize), LPARAM(0));
     }
     std::thread::sleep(Duration::from_millis(500));
     let answered = unsafe {
@@ -640,16 +728,57 @@ fn hold(emo: &mut Emo, checks: &mut Checks) -> Result {
         )
         .0 != 0
     };
-    checks.check(!answered, "the held close button holds the main thread");
+    checks.check(!answered, "emo's window thread is held");
     let held = record(2.0);
-    println!("  share of emo's sound that isn't silence: {before:.2} before the press, {held:.2} while held");
+    println!("  share of emo's sound that isn't silence: {before:.2} before the hold, {held:.2} while held");
     checks.check(
         held > before * 0.9,
-        "sound keeps playing while the close button is held",
+        "sound keeps playing while the window thread is held",
     );
-    let _ = Command::new("taskkill")
-        .args(["/f", "/pid", &emo.child.id().to_string()])
-        .output();
+    // Answers again once the hold is over.
+    wait_for(HOLD, || (!emo.text("live-state").is_empty()).then_some(()));
+    if started_spotify {
+        emo.invoke("live-play")?;
+        wait(|| (emo.text("live-state") == "paused in spotify").then_some(())).ok_or("spotify didn't pause")?;
+    }
+    Ok(())
+}
+
+/// Plays `file` slowed with reverb, quietly, for `seconds`, and prints the share of one core emo used.
+fn cpu(emo: &mut Emo, args: &[String]) -> Result {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::{FILETIME, HANDLE};
+    use windows::Win32::System::Threading::GetProcessTimes;
+    let seconds: f64 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(10.0);
+    emo.open(&absolute(&args[0])?)?;
+    emo.quiet()?;
+    emo.set("speed", 0.8)?;
+    emo.set("reverb", 0.35)?;
+    let busy = || -> f64 {
+        let (mut created, mut exited, mut kernel, mut user) = (
+            FILETIME::default(),
+            FILETIME::default(),
+            FILETIME::default(),
+            FILETIME::default(),
+        );
+        unsafe {
+            let _ = GetProcessTimes(
+                HANDLE(emo.child.as_raw_handle()),
+                &mut created,
+                &mut exited,
+                &mut kernel,
+                &mut user,
+            );
+        }
+        let time = |t: FILETIME| ((t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64) as f64 / 1e7;
+        time(kernel) + time(user)
+    };
+    std::thread::sleep(Duration::from_secs(1));
+    let (start, wall) = (busy(), Instant::now());
+    std::thread::sleep(Duration::from_secs_f64(seconds));
+    let used = busy() - start;
+    let share = used / wall.elapsed().as_secs_f64() * 100.0;
+    println!("  playing at 0.8x with 35% reverb, the window drawing: {share:.1}% of one core");
     Ok(())
 }
 
@@ -809,6 +938,34 @@ fn main() {
             "render" => render(&mut emo, rest, &mut checks),
             "live" => live(&mut emo, rest, &mut checks),
             "hold" => hold(&mut emo, &mut checks),
+            "cpu" => cpu(&mut emo, rest),
+            // The spotify tab, held still for a screenshot.
+            "pose-spotify" => (|| -> Result {
+                emo.select("tab-spotify")?;
+                wait(|| (!emo.text("live-state").is_empty() || emo.shown("live-waiting")).then_some(()))
+                    .ok_or("the spotify tab shows nothing")?;
+                std::thread::sleep(Duration::from_millis(800));
+                println!("posed {}", emo.hwnd.0 as isize);
+                std::thread::sleep(Duration::from_secs_f64(
+                    rest.first().and_then(|s| s.parse().ok()).unwrap_or(5.0),
+                ));
+                Ok(())
+            })(),
+            // The save dialog's elements, then cancelled.
+            "save-dialog" => (|| -> Result {
+                emo.open(&absolute(&rest[0])?)?;
+                emo.quiet()?;
+                emo.invoke("play")?;
+                emo.invoke("export")?;
+                let dialog = wait(|| window_of(emo.child.id(), "#32770")).ok_or("no save dialog")?;
+                unsafe {
+                    let element = emo.automation.ElementFromHandle(dialog).map_err(|e| e.to_string())?;
+                    let walker = emo.automation.ControlViewWalker().map_err(|e| e.to_string())?;
+                    show(&walker, &element, 0);
+                    let _ = PostMessageW(Some(dialog), WM_COMMAND, WPARAM(2), LPARAM(0));
+                }
+                Ok(())
+            })(),
             "tree" => {
                 emo.tree();
                 Ok(())
