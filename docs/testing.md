@@ -19,7 +19,8 @@ Checks that need something only a development PC has are `#[ignore]`d and run by
 - `render <file> <speed> <reverb> [<out.mp3|out.wav>]`: exports through the save dialog; prints the render and save times.
 - `live [<seconds> [<speed>]]`, with a song in the Spotify app: the spotify tab for that long; prints each jump and join (emo prints them with `EMO_E2E` set, `ui/log.rs`) and checks the lead, the joins and that no jump or pause was seen.
 - `hold`, with a song in the Spotify app: at 1×, records emo's own sound, then blocks emo's window thread for `HOLD`, as a held title-bar button does (emo takes `WM_E2E_HOLD` with `EMO_E2E` set), and checks the sound plays on. A posted press on the close button doesn't hold emo's thread: Windows' button loop only runs while the mouse button is really down.
-- `live` and `hold` play a paused Spotify with emo's play button, and pause it again at the end.
+- `retab [<seconds> [<speed>]]`, with a song in the Spotify app: the spotify tab, the song tab, then the spotify tab again; how far emo is behind Spotify must stay between 0 and a little over `LIVE_LEAD_MAX` both times.
+- `live`, `retab` and `hold` play a paused Spotify with emo's play button, and pause it again at the end.
 - `cpu <file> <seconds>`: plays a song at 0.8× with reverb, quietly, and prints the share of one core emo used.
 - `setup <emo-setup.exe>`: installs into a test folder (`EMO_SETUP_TEST`), installs again over a running emo, uninstalls with the data, and checks the files, shortcuts and installed-apps entry at each step. No sound.
 - `tree`, `pose <file> <seconds>`, `pose-spotify [<seconds>]`, `save-dialog <file>`: for looking at emo: its UI Automation tree; the song tab or the spotify tab held still for a screenshot; the save dialog's elements.

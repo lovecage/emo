@@ -6,6 +6,7 @@
 //!   cargo run --example e2e -- [--exe <emo.exe>] link <url>...
 //!   cargo run --example e2e -- [--exe <emo.exe>] render <file> <speed> <reverb> [<out.mp3|out.wav>]
 //!   cargo run --example e2e -- [--exe <emo.exe>] live [<seconds> [<speed>]]
+//!   cargo run --example e2e -- [--exe <emo.exe>] retab [<seconds> [<speed>]]
 //!   cargo run --example e2e -- [--exe <emo.exe>] hold
 //!   cargo run --example e2e -- [--exe <emo.exe>] cpu <file> <seconds>
 //!   cargo run --example e2e -- [--exe <emo.exe>] tree
@@ -684,6 +685,50 @@ fn live(emo: &mut Emo, args: &[String], checks: &mut Checks) -> Result {
     Ok(())
 }
 
+/// The spotify tab at `speed` for `seconds`, the song tab for a moment, then the spotify tab again
+/// for `seconds`: how far emo is behind Spotify must stay between 0 and `LIVE_LEAD_MAX` and a bit,
+/// both times. 0.3.0 showed a negative lead and played garbled timing after this (reported
+/// 2026-12-17). Needs a Spotify app with a song.
+fn retab(emo: &mut Emo, args: &[String], checks: &mut Checks) -> Result {
+    const MOST: f64 = 8.0;
+    let seconds: u64 = args.first().and_then(|s| s.parse().ok()).unwrap_or(30);
+    let speed: f64 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(0.9);
+    let mut started_spotify = false;
+    for visit in 1..=2 {
+        emo.select("tab-spotify")?;
+        started_spotify |= emo.start_spotify()?;
+        emo.set("live-speed", speed)?;
+        let (mut low, mut high) = (f64::MAX, f64::MIN);
+        for second in 1..=seconds {
+            std::thread::sleep(Duration::from_secs(1));
+            let behind = emo.text("live-behind");
+            let Some(value) = behind.split(' ').next().and_then(|n| n.parse::<f64>().ok()) else {
+                continue;
+            };
+            low = low.min(value);
+            high = high.max(value);
+            if second % 10 == 0 {
+                println!("  visit {visit}, {second}s: {behind}");
+            }
+        }
+        checks.check(
+            low >= 0.0 && high < MOST,
+            &format!("visit {visit}: behind spotify stayed between {low:.1} and {high:.1} s"),
+        );
+        if visit == 1 {
+            emo.select("tab-song")?;
+            std::thread::sleep(Duration::from_secs(3));
+        }
+    }
+    if started_spotify {
+        emo.invoke("live-play")?;
+        wait(|| (emo.text("live-state") == "paused in spotify").then_some(())).ok_or("spotify didn't pause")?;
+    }
+    emo.select("tab-song")?;
+    std::thread::sleep(Duration::from_millis(1500));
+    Ok(())
+}
+
 /// Holds emo's window thread while the spotify tab plays at 1×, as a held title-bar button holds it,
 /// and checks that emo's sound keeps playing: emo blocks its window thread on the test's message
 /// (`WM_E2E_HOLD`, with `EMO_E2E` set). Needs a Spotify app with a song; a paused one is played and
@@ -938,6 +983,7 @@ fn main() {
             "render" => render(&mut emo, rest, &mut checks),
             "live" => live(&mut emo, rest, &mut checks),
             "hold" => hold(&mut emo, &mut checks),
+            "retab" => retab(&mut emo, rest, &mut checks),
             "cpu" => cpu(&mut emo, rest),
             // The spotify tab, held still for a screenshot.
             "pose-spotify" => (|| -> Result {
