@@ -5,21 +5,22 @@ description = "Slow down or speed up a song and add reverb"
 edition = "2021"
 license = "MIT"
 
-[build-dependencies]
-tauri-build = { version = "2", features = [] }
-
 [dependencies]
-tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-rfd = { version = "0.18", default-features = false }
 mp3lame-encoder = "0.3"
-# Spotify mode: per-app capture, the volume mixer and media sessions. Tauri's WebView2 layer
-# already builds this crate, so it adds no download.
+# Windows itself: the window (Direct2D, DirectWrite, UI Automation), the sound (WASAPI, Media
+# Foundation), Spotify mode (per-app capture, the volume mixer, media sessions), the dialogs.
 windows = { version = "0.62", features = [
     "Foundation",
     "Media_Control",
     "Win32_Foundation",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_DirectWrite",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
     "Win32_Media_Audio",
     "Win32_Media_MediaFoundation",
     "Win32_Media_Multimedia",
@@ -27,18 +28,28 @@ windows = { version = "0.62", features = [
     "Win32_Security_Cryptography",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
+    "Win32_System_DataExchange",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
     "Win32_System_Performance",
     "Win32_System_Registry",
     "Win32_System_SystemInformation",
+    "Win32_System_SystemServices",
     "Win32_System_Threading",
     "Win32_System_Variant",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 # Named for the `implement` macro, which refers to it by this name.
 windows-core = "0.62"
-# Spotify mode's sound reaches the window through a WebView2 shared buffer (live/ring.rs). Tauri
-# builds this crate already; its version moves with Tauri's.
-webview2-com = "0.39"
+# The points and matrices `windows` draws with; it builds this crate already.
+windows-numerics = "0.3"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",

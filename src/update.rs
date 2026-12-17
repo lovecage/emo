@@ -7,9 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use serde::Serialize;
 use serde_json::Value;
-use tauri::{AppHandle, Emitter};
 use windows::core::HSTRING;
 use windows::Win32::Security::Cryptography::{BCryptHash, BCRYPT_SHA256_ALG_HANDLE};
 use windows::Win32::System::Registry::{RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ};
@@ -28,11 +26,11 @@ const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstal
 const OLD_FILE_TRIES: u32 = 20;
 
 /// The window's status line while emo updates.
-#[derive(Clone, Serialize)]
-struct Status {
-    text: String,
-    progress: Option<f64>,
-    error: bool,
+#[derive(Clone, Debug)]
+pub struct Status {
+    pub text: String,
+    pub progress: Option<f64>,
+    pub error: bool,
 }
 
 /// A newer release: its version, and the exe's address and SHA-256.
@@ -44,17 +42,16 @@ struct Release {
 }
 
 /// At launch: tidies up after the last update, then updates emo if a newer release is out.
-/// A development build stays as it was built.
-pub fn at_launch(app: AppHandle) {
+/// A development build stays as it was built. `status` shows each step in the window; `close`
+/// closes this emo once the new one has started.
+pub fn at_launch(status: impl Fn(Status), close: impl FnOnce()) {
     let Ok(exe) = std::env::current_exe() else { return };
     sweep(&exe);
     if cfg!(debug_assertions) {
         return;
     }
     let Some(release) = newer_release() else { return };
-    let show = |text: String, progress: Option<f64>, error: bool| {
-        let _ = app.emit("update", Status { text, progress, error });
-    };
+    let show = |text: String, progress: Option<f64>, error: bool| status(Status { text, progress, error });
     show(format!("updating emo to {}…", release.version), Some(0.0), false);
     match install(&exe, &release, &mut |progress| {
         show(format!("updating emo to {}…", release.version), progress, false)
@@ -62,7 +59,7 @@ pub fn at_launch(app: AppHandle) {
         Ok(()) => {
             // The new emo starts while this one closes; Spotify mode and temp folders are tidied on exit.
             if Command::new(&exe).stdin(Stdio::null()).spawn().is_ok() {
-                app.exit(0);
+                close();
             }
         }
         Err(reason) => show(format!("couldn't update emo: {reason}"), None, true),

@@ -1,6 +1,6 @@
 //! Spotify mode: emo plays the Spotify desktop app's own sound with its speed and reverb, live
 //! (docs/live.md). One worker thread owns the capture, Spotify's mixer level and its media
-//! session; a feeder thread writes the sound into a buffer shared with the window (ring.rs).
+//! session; a feeder thread moves the sound into the ring the player reads (ring.rs).
 
 mod capture;
 mod join;
@@ -19,14 +19,14 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use tauri::ipc::Channel;
-use tauri::{AppHandle, Manager, State, Webview};
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 
 use capture::Capture;
 use join::{Joined, Stream, JOIN_FADE, JOIN_WINDOW};
 use media::{Media, Playback, Spotify, Timeline};
 use mixer::{Saved, LIVE_MIXER_LEVEL};
+
+use crate::sound::live::Ring;
 
 /// How long the worker waits for sound before its other checks, in ms.
 const WAIT_MS: u32 = 20;
@@ -134,71 +134,56 @@ pub fn restore_left_over(app_data: &Path) {
     mixer::restore_left_over(app_data.join(mixer::LEVEL_FILE));
 }
 
-/// Starts Spotify mode. `session`: the window's number for this start, which the shared buffer
-/// carries (ring.rs). Returns `LIVE_LEAD_MAX`, for the window's "behind" bar.
-#[tauri::command]
-pub fn live_start(
-    app: AppHandle,
-    webview: Webview,
-    live: State<'_, Live>,
-    sample_rate: u32,
-    session: u32,
-    on_event: Channel<Event>,
-) -> Result<f64, String> {
-    stop(&live);
-    let ring = ring::Ring::share(&webview, session)?;
-    let file = app
-        .path()
-        .app_local_data_dir()
-        .map_err(|e| e.to_string())?
-        .join(mixer::LEVEL_FILE);
-    mixer::start_guard(&file);
-    mixer::LIVE_RUNNING.store(true, Ordering::SeqCst);
-    let stop_flag = Arc::new(AtomicBool::new(false));
-    let stream = Arc::new(Mutex::new(Stream::new(sample_rate)));
-    let (commands, received) = channel();
-    let worker = std::thread::spawn({
-        let (file, stop, stream) = (file.clone(), stop_flag.clone(), stream.clone());
-        move || Worker::new(file, sample_rate, stream, on_event).run(&stop, &received)
-    });
-    let feeder = std::thread::spawn({
-        let stop = stop_flag.clone();
-        move || ring::feed(ring, stream, sample_rate, stop)
-    });
-    *live.0.lock().unwrap() = Some(Running {
-        stop: stop_flag,
-        worker,
-        feeder,
-        commands,
-        file,
-    });
-    Ok(LIVE_LEAD_MAX)
-}
+/// What the worker tells the window.
+pub type Events = Box<dyn Fn(Event) + Send>;
 
-#[tauri::command]
-pub fn live_stop(live: State<'_, Live>) {
-    stop(&live);
-}
+impl Live {
+    /// Starts Spotify mode, capturing into `ring` at its rate, the output's. `app_data`: emo's
+    /// folder, where Spotify's level is saved.
+    pub fn start(&self, app_data: &Path, ring: Arc<Ring>, events: Events) {
+        self.stop();
+        let rate = ring.rate;
+        let file = app_data.join(mixer::LEVEL_FILE);
+        mixer::start_guard(&file);
+        mixer::LIVE_RUNNING.store(true, Ordering::SeqCst);
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let stream = Arc::new(Mutex::new(Stream::new(rate)));
+        let (commands, received) = channel();
+        let worker = std::thread::spawn({
+            let (file, stop, stream) = (file.clone(), stop_flag.clone(), stream.clone());
+            move || Worker::new(file, rate, stream, events).run(&stop, &received)
+        });
+        let feeder = std::thread::spawn({
+            let (stop, ring) = (stop_flag.clone(), ring.clone());
+            move || ring::feed(&ring, &stream, rate, &stop)
+        });
+        *self.0.lock().unwrap() = Some(Running {
+            stop: stop_flag,
+            worker,
+            feeder,
+            commands,
+            file,
+        });
+    }
 
-/// Ends Spotify mode and gives Spotify back. Also called on exit, a Windows shutdown included.
-pub fn stop(live: &Live) {
-    let Some(running) = live.0.lock().unwrap().take() else {
-        return;
-    };
-    running.stop.store(true, Ordering::SeqCst);
-    let _ = running.worker.join();
-    let _ = running.feeder.join();
-    ring::close();
-    mixer::LIVE_RUNNING.store(false, Ordering::SeqCst);
-    // Spotify closed meanwhile: its level is put back once it opens again.
-    mixer::restore_left_over(running.file);
-}
+    /// Ends Spotify mode and gives Spotify back. Also called on exit, a Windows shutdown included.
+    pub fn stop(&self) {
+        let Some(running) = self.0.lock().unwrap().take() else {
+            return;
+        };
+        running.stop.store(true, Ordering::SeqCst);
+        let _ = running.worker.join();
+        let _ = running.feeder.join();
+        mixer::LIVE_RUNNING.store(false, Ordering::SeqCst);
+        // Spotify closed meanwhile: its level is put back once it opens again.
+        mixer::restore_left_over(running.file);
+    }
 
-/// The window's play button: plays (`true`) or pauses Spotify, as the user.
-#[tauri::command]
-pub fn live_press(live: State<'_, Live>, play: bool) {
-    if let Some(running) = live.0.lock().unwrap().as_ref() {
-        let _ = running.commands.send(Command::Press(play));
+    /// The window's play button: plays (`true`) or pauses Spotify, as the user.
+    pub fn press(&self, play: bool) {
+        if let Some(running) = self.0.lock().unwrap().as_ref() {
+            let _ = running.commands.send(Command::Press(play));
+        }
     }
 }
 
@@ -255,7 +240,7 @@ enum Hold {
 struct Worker {
     rate: u32,
     stream: Arc<Mutex<Stream>>,
-    events: Channel<Event>,
+    events: Events,
     saved: Saved,
     media: Media,
     spotify: Option<Spotify>,
@@ -286,7 +271,7 @@ struct Worker {
 }
 
 impl Worker {
-    fn new(file: PathBuf, rate: u32, stream: Arc<Mutex<Stream>>, events: Channel<Event>) -> Worker {
+    fn new(file: PathBuf, rate: u32, stream: Arc<Mutex<Stream>>, events: Events) -> Worker {
         mixer::com();
         Worker {
             rate,
@@ -348,7 +333,7 @@ impl Worker {
     }
 
     fn send(&mut self, event: Event) {
-        let _ = self.events.send(event);
+        (self.events)(event);
     }
 
     /// Whether the user has Spotify playing, as the window shows it. emo's own pauses don't count. A
@@ -766,7 +751,7 @@ mod tests {
     fn worker() -> Worker {
         let file = std::env::temp_dir().join("emo-test-no-level-file.json");
         let stream = Arc::new(Mutex::new(Stream::new(48_000)));
-        Worker::new(file, 48_000, stream, Channel::new(|_| Ok(())))
+        Worker::new(file, 48_000, stream, Box::new(|_| ()))
     }
 
     #[test]

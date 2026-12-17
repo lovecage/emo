@@ -1,90 +1,68 @@
-//! Saving the rendered song. The window renders it (`ui/engine.js`, `render`) and sends
-//! the samples here as one raw body; this side writes an MP3 (LAME, compiled into emo) or
-//! a 16-bit WAV.
+//! Saving the rendered song (docs/export.md): an MP3 (LAME, compiled into emo) or a 16-bit WAV,
+//! from the channels `sound::render` made.
 
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
-use std::path::PathBuf;
+use std::path::Path;
 
 use mp3lame_encoder::{max_required_buffer_size, Bitrate, Builder, FlushNoGap, InterleavedPcm, Quality};
-use serde::Deserialize;
-use tauri::ipc::{InvokeBody, Request};
+
+use crate::sound::render::Rendered;
 
 const CHANNELS: usize = 2;
 /// Stereo frames LAME gets per call.
 const MP3_CHUNK: usize = 1152 * 64;
 
-/// Shows the save dialog with a suggested file name; `None` when the user cancels.
-#[tauri::command(async)]
-pub fn pick_save_path(window: tauri::WebviewWindow, name: String, format: String) -> Option<String> {
-    let (label, extension) = if format == "wav" {
-        ("wav audio", "wav")
-    } else {
-        ("mp3 audio", "mp3")
-    };
-    rfd::FileDialog::new()
-        .set_parent(&window)
-        .set_title("export")
-        .set_file_name(format!("{}.{extension}", file_name(&name)))
-        .add_filter(label, &[extension])
-        .save_file()
-        .map(|path| path.display().to_string())
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Format {
+    Mp3,
+    Wav,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Header {
-    path: PathBuf,
-    format: String,
-    sample_rate: u32,
-    title: String,
-    artist: String,
+impl Format {
+    pub fn extension(self) -> &'static str {
+        match self {
+            Format::Mp3 => "mp3",
+            Format::Wav => "wav",
+        }
+    }
 }
 
-/// The body is `[u32 LE header length][header JSON][f32 LE samples, stereo interleaved]`.
-#[tauri::command(async)]
-pub fn export_audio(request: Request<'_>) -> Result<(), String> {
-    let InvokeBody::Raw(body) = request.body() else {
-        return Err("the export arrived in the wrong shape.".into());
-    };
-    let (header, samples) = split(body)?;
-    // Written beside the target first, so a failed write never leaves half a file there.
-    let part = header.path.with_extension("emo-part");
+/// Writes `rendered` to `path`. Written beside the target first, so a failed write never leaves
+/// half a file there.
+pub fn save(path: &Path, format: Format, rendered: &Rendered, title: &str, artist: &str) -> Result<(), String> {
+    let part = path.with_extension("emo-part");
+    let [left, right] = &rendered.channels;
     let written = File::create(&part).map_err(|e| e.to_string()).and_then(|file| {
         let mut out = BufWriter::new(file);
-        match header.format.as_str() {
-            "wav" => wav(&mut out, samples, header.sample_rate)?,
-            _ => mp3(&mut out, samples, header.sample_rate, &header.title, &header.artist)?,
+        match format {
+            Format::Wav => wav(&mut out, left, right, rendered.rate)?,
+            Format::Mp3 => mp3(&mut out, left, right, rendered.rate, title, artist)?,
         }
         out.flush().map_err(|e| e.to_string())
     });
     written
-        .and_then(|()| fs::rename(&part, &header.path).map_err(|e| e.to_string()))
+        .and_then(|()| fs::rename(&part, path).map_err(|e| e.to_string()))
         .map_err(|e| {
             let _ = fs::remove_file(&part);
-            format!("couldn't save {}: {e}", header.path.display())
+            format!("couldn't save {}: {e}", path.display())
         })
 }
 
-/// The header, and the samples still as little-endian bytes: they are converted a chunk
-/// at a time while encoding, so a long song isn't held twice.
-fn split(body: &[u8]) -> Result<(Header, &[u8]), String> {
-    let shape = || "the export arrived in the wrong shape.".to_string();
-    let length = u32::from_le_bytes(body.get(..4).ok_or_else(shape)?.try_into().unwrap()) as usize;
-    let header = body.get(4..4 + length).ok_or_else(shape)?;
-    let header: Header = serde_json::from_slice(header).map_err(|_| shape())?;
-    let samples = &body[4 + length..];
-    if samples.len() % (4 * CHANNELS) != 0 {
-        return Err(shape());
-    }
-    Ok((header, samples))
+/// Interleaves a stretch of the two channels.
+fn interleave(left: &[f32], right: &[f32], out: &mut Vec<f32>) {
+    out.clear();
+    out.extend(left.iter().zip(right).flat_map(|(l, r)| [*l, *r]));
 }
 
-fn floats(bytes: &[u8]) -> impl Iterator<Item = f32> + '_ {
-    bytes.chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap()))
-}
-
-fn mp3(out: &mut impl Write, samples: &[u8], sample_rate: u32, title: &str, artist: &str) -> Result<(), String> {
+fn mp3(
+    out: &mut impl Write,
+    left: &[f32],
+    right: &[f32],
+    sample_rate: u32,
+    title: &str,
+    artist: &str,
+) -> Result<(), String> {
     let failed = |e: &dyn std::fmt::Display| format!("the mp3 encoder failed: {e}");
     // LAME's own Xing/Info tag is off: a constant-bitrate file doesn't need it, and the ID3
     // tag is written by `id3v2` so any language's characters survive.
@@ -101,9 +79,8 @@ fn mp3(out: &mut impl Write, samples: &[u8], sample_rate: u32, title: &str, arti
     write(out, &id3v2(title, artist))?;
     let mut pcm = Vec::with_capacity(MP3_CHUNK * CHANNELS);
     let mut encoded = Vec::new();
-    for chunk in samples.chunks(MP3_CHUNK * CHANNELS * 4) {
-        pcm.clear();
-        pcm.extend(floats(chunk));
+    for (l, r) in left.chunks(MP3_CHUNK).zip(right.chunks(MP3_CHUNK)) {
+        interleave(l, r, &mut pcm);
         encoded.clear();
         encoded.reserve(max_required_buffer_size(pcm.len() / CHANNELS));
         encoder
@@ -145,8 +122,9 @@ fn id3v2(title: &str, artist: &str) -> Vec<u8> {
 }
 
 /// 16-bit PCM WAV with triangular dither.
-fn wav(out: &mut impl Write, samples: &[u8], sample_rate: u32) -> Result<(), String> {
-    let data = u32::try_from(samples.len() / 2).map_err(|_| "the song is too long for a wav file; export an mp3.")?;
+fn wav(out: &mut impl Write, left: &[f32], right: &[f32], sample_rate: u32) -> Result<(), String> {
+    let data =
+        u32::try_from(left.len() * CHANNELS * 2).map_err(|_| "the song is too long for a wav file; export an mp3.")?;
     let channels = CHANNELS as u16;
     let mut header = Vec::with_capacity(44);
     header.extend_from_slice(b"RIFF");
@@ -170,7 +148,7 @@ fn wav(out: &mut impl Write, samples: &[u8], sample_rate: u32) -> Result<(), Str
     };
     let mut write = || -> io::Result<()> {
         out.write_all(&header)?;
-        for sample in floats(samples) {
+        for sample in left.iter().zip(right).flat_map(|(l, r)| [*l, *r]) {
             let dither = random() - random();
             let value = (sample * 32767.0 + dither).round().clamp(-32768.0, 32767.0) as i16;
             out.write_all(&value.to_le_bytes())?;
@@ -182,7 +160,7 @@ fn wav(out: &mut impl Write, samples: &[u8], sample_rate: u32) -> Result<(), Str
 
 /// A song title as a Windows file name: no `<>:"/\|?*` or control characters, no trailing
 /// dots or spaces, and not too long.
-fn file_name(name: &str) -> String {
+pub fn file_name(name: &str) -> String {
     let clean: String = name
         .chars()
         .map(|c| {
@@ -209,22 +187,19 @@ fn file_name(name: &str) -> String {
 mod tests {
     use super::*;
 
-    /// A 440 Hz tone at half scale, as the little-endian bytes the window sends.
-    fn tone(seconds: f32, rate: u32) -> Vec<u8> {
+    /// A 440 Hz tone at half scale.
+    fn tone(seconds: f32, rate: u32) -> Vec<f32> {
         let frames = (seconds * rate as f32) as usize;
         (0..frames)
-            .flat_map(|i| {
-                let v = (i as f32 * 440.0 * std::f32::consts::TAU / rate as f32).sin() * 0.5;
-                [v, v]
-            })
-            .flat_map(f32::to_le_bytes)
+            .map(|i| (i as f32 * 440.0 * std::f32::consts::TAU / rate as f32).sin() * 0.5)
             .collect()
     }
 
     #[test]
     fn writes_a_wav_header() {
         let mut file = Vec::new();
-        wav(&mut file, &tone(1.0, 48000), 48000).unwrap();
+        let tone = tone(1.0, 48000);
+        wav(&mut file, &tone, &tone, 48000).unwrap();
         assert_eq!(&file[..4], b"RIFF");
         assert_eq!(&file[8..16], b"WAVEfmt ");
         assert_eq!(u32::from_le_bytes(file[24..28].try_into().unwrap()), 48000);
@@ -241,7 +216,8 @@ mod tests {
     #[test]
     fn encodes_an_mp3_with_tags() {
         let mut file = Vec::new();
-        mp3(&mut file, &tone(2.0, 48000), 48000, "Café ☾", "Ben").unwrap();
+        let tone = tone(2.0, 48000);
+        mp3(&mut file, &tone, &tone, 48000, "Café ☾", "Ben").unwrap();
         assert_eq!(&file[..4], b"ID3\x03");
         let tag_size = file[6..10].iter().fold(0usize, |size, &b| (size << 7) | b as usize);
         // The first MPEG frame follows the tag: sync bits, then MPEG-1 Layer III.
@@ -263,17 +239,22 @@ mod tests {
     }
 
     #[test]
-    fn splits_the_body() {
-        let header = br#"{"path":"C:\\x.mp3","format":"mp3","sampleRate":48000,"title":"T","artist":"A"}   "#;
-        let mut body = (header.len() as u32).to_le_bytes().to_vec();
-        body.extend_from_slice(header);
-        body.extend([0.5f32, -0.5, 0.25, -0.25].iter().flat_map(|s| s.to_le_bytes()));
-        let (head, samples) = split(&body).unwrap();
-        assert_eq!(head.sample_rate, 48000);
-        assert_eq!(floats(samples).collect::<Vec<_>>(), vec![0.5, -0.5, 0.25, -0.25]);
-        body.pop();
-        assert!(split(&body).is_err());
-        assert!(split(&[1, 0]).is_err());
+    fn saves_beside_the_target_first() {
+        let dir = std::env::temp_dir().join(format!("emo-export-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("song.wav");
+        let tone = tone(0.1, 48000);
+        let rendered = Rendered {
+            channels: [tone.clone(), tone],
+            rate: 48000,
+        };
+        save(&path, Format::Wav, &rendered, "Song", "").unwrap();
+        assert!(path.exists());
+        assert!(!dir.join("song.emo-part").exists());
+        // A folder that isn't there: an error, and no part file left.
+        let missing = dir.join("missing").join("song.mp3");
+        assert!(save(&missing, Format::Mp3, &rendered, "Song", "").is_err());
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

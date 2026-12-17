@@ -11,35 +11,28 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use serde::Serialize;
 use serde_json::Value;
-use tauri::ipc::{Channel, Response};
-use tauri::State;
 
 use crate::temp::{self, Job};
 use crate::tools;
 
-/// yt-dlp's format choice: the best audio stream the window can decode, then any audio
-/// stream, then any file with audio.
+/// yt-dlp's format choice: the best audio stream emo decodes, then any audio stream, then any file
+/// with audio.
 const FORMAT: &str = "bestaudio[acodec~='^(opus|mp4a|mp3|vorbis|flac)']/bestaudio/best";
 const BROWSER: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)";
 /// A Spotify match whose length differs by more than this gets a "different version" note.
 const MATCH_TOLERANCE: f64 = 5.0;
 /// How many YouTube Music results a Spotify match chooses from.
 const MATCH_RESULTS: &str = "1:5";
+/// The error a cancelled or replaced fetch ends with.
+pub const CANCELLED: &str = "cancelled";
 
-#[derive(Serialize, Clone)]
-#[serde(rename_all = "camelCase", tag = "kind")]
-pub enum Event {
-    Status { text: String, progress: Option<f64> },
-}
-
-#[derive(Serialize, Debug, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub struct Song {
-    title: String,
-    artist: String,
+    pub title: String,
+    pub artist: String,
     /// Shown under the title in place of the artist when set.
-    note: String,
+    pub note: String,
 }
 
 struct Fetch {
@@ -58,60 +51,40 @@ impl Fetch {
     }
 }
 
+/// The fetch in progress, so a newer one or the cancel button can end it.
 #[derive(Default)]
 pub struct Fetches {
     current: Mutex<Option<Arc<Fetch>>>,
-    /// The fetched file, held until the window takes it with `take_audio`.
-    audio: Mutex<Option<Vec<u8>>>,
 }
 
-/// Fetches a link's audio and returns its names; the bytes follow through `take_audio`.
-/// A newer fetch or `cancel_fetch` ends this one with the error "cancelled".
-#[tauri::command(async)]
-pub fn fetch_link(fetches: State<'_, Fetches>, url: String, on_event: Channel<Event>) -> Result<Song, String> {
-    let job = Job::new().map_err(|e| format!("couldn't start: {e}"))?;
-    let fetch = Arc::new(Fetch {
-        job,
-        cancelled: AtomicBool::new(false),
-    });
-    if let Some(older) = fetches.current.lock().unwrap().replace(fetch.clone()) {
-        older.cancel();
-    }
-    let mut status = |text: &str, progress: Option<f64>| {
-        let _ = on_event.send(Event::Status {
-            text: text.into(),
-            progress,
+impl Fetches {
+    /// Fetches a link's audio: the file's bytes and the song's names. `status` gets each step and
+    /// its progress. A newer fetch or `cancel` ends this one with the error `CANCELLED`.
+    pub fn fetch(&self, url: &str, status: &mut dyn FnMut(&str, Option<f64>)) -> Result<(Vec<u8>, Song), String> {
+        let job = Job::new().map_err(|e| format!("couldn't start: {e}"))?;
+        let fetch = Arc::new(Fetch {
+            job,
+            cancelled: AtomicBool::new(false),
         });
-    };
-    let result = fetch_audio(&fetch, url.trim(), &mut status);
-    let mut current = fetches.current.lock().unwrap();
-    if current.as_ref().is_some_and(|c| Arc::ptr_eq(c, &fetch)) {
-        *current = None;
+        if let Some(older) = self.current.lock().unwrap().replace(fetch.clone()) {
+            older.cancel();
+        }
+        let result = fetch_audio(&fetch, url.trim(), status);
+        let mut current = self.current.lock().unwrap();
+        if current.as_ref().is_some_and(|c| Arc::ptr_eq(c, &fetch)) {
+            *current = None;
+        }
+        drop(current);
+        if fetch.cancelled() {
+            return Err(CANCELLED.into());
+        }
+        result
     }
-    drop(current);
-    if fetch.cancelled() {
-        return Err("cancelled".into());
-    }
-    let (bytes, song) = result?;
-    *fetches.audio.lock().unwrap() = Some(bytes);
-    Ok(song)
-}
 
-#[tauri::command]
-pub fn take_audio(fetches: State<'_, Fetches>) -> Result<Response, String> {
-    fetches
-        .audio
-        .lock()
-        .unwrap()
-        .take()
-        .map(Response::new)
-        .ok_or_else(|| "no audio is waiting.".into())
-}
-
-#[tauri::command]
-pub fn cancel_fetch(fetches: State<'_, Fetches>) {
-    if let Some(fetch) = fetches.current.lock().unwrap().take() {
-        fetch.cancel();
+    pub fn cancel(&self) {
+        if let Some(fetch) = self.current.lock().unwrap().take() {
+            fetch.cancel();
+        }
     }
 }
 

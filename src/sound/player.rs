@@ -155,10 +155,6 @@ impl Player {
         self.speed
     }
 
-    pub fn reverb(&self) -> f64 {
-        self.reverb
-    }
-
     /// The song's length in song seconds.
     pub fn duration(&self) -> f64 {
         self.song.as_ref().map_or(0.0, |s| s.duration())
