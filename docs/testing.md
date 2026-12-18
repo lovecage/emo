@@ -2,7 +2,7 @@
 
 ## Unit tests
 
-`cargo test`. They make no sound. Besides the logic, they check the sound against references: the hall against the old window's `impulseChannels`, both convolutions against plain convolution, the resampler on tones (level, aliasing, passthrough), the player's engine on a song's speed, end and reverb tail.
+`cargo test`. They make no sound. Besides the logic, they check the sound against references: the hall against the old window's `impulseChannels`, both convolutions against plain convolution, the resampler on tones (level, aliasing, passthrough), the bass shelf's gain below, at and above its corner, the limiter's ceiling and release, the player's engine on a song's speed, end, reverb tail, and bass boost against export's.
 
 Checks that need something only a development PC has are `#[ignore]`d and run by name:
 - `cargo test decodes_like_ffmpeg -- --ignored --nocapture`, with `EMO_DECODE_FILES` naming files separated by `;` and ffmpeg on the PATH: how each decodes against ffmpeg (shift, length, difference). `EMO_DECODE_WINDOWS` checks Windows' decoders instead.
@@ -16,8 +16,8 @@ Checks that need something only a development PC has are `#[ignore]`d and run by
 - `formats <file>...`: opens each file through the open dialog; prints its length or emo's error.
 - `play <file>`: plays at once; the time at 1× and 0.5×; seeking; pause holds.
 - `link <url>...`: loads each link, prints each status, checks it plays at once and that `%TEMP%\emo` holds no files afterwards.
-- `render <file> <speed> <reverb> [<out.mp3|out.wav>]`: exports through the save dialog; prints the render and save times.
-- `live [<seconds> [<speed>]]`, with a song in the Spotify app: the spotify tab for that long; prints each jump and join (emo prints them with `EMO_E2E` set, `ui/log.rs`) and checks the lead, the joins and that no jump or pause was seen.
+- `render <file> <speed> <reverb> <bass> [<out.mp3|out.wav>]`: exports through the save dialog; checks the suggested name starts `emo_`; prints the render and save times.
+- `live [<seconds> [<speed>]]`, with a song in the Spotify app: the spotify tab for that long, the bass boost at half; prints each jump and join (emo prints them with `EMO_E2E` set, `ui/log.rs`) and checks the lead, the joins and that no jump or pause was seen.
 - `hold`, with a song in the Spotify app: at 1×, records emo's own sound, then blocks emo's window thread for `HOLD`, as a held title-bar button does (emo takes `WM_E2E_HOLD` with `EMO_E2E` set), and checks the sound plays on. A posted press on the close button doesn't hold emo's thread: Windows' button loop only runs while the mouse button is really down.
 - `retab [<seconds> [<speed>]]`, with a song in the Spotify app: the spotify tab, the song tab, then the spotify tab again; how far emo is behind Spotify must stay between 0 and a little over `LIVE_LEAD_MAX` both times.
 - `skip [<speed> [<folder>]]`, with a playlist or album in the Spotify app: presses next in Spotify through its media session, as a media key does, while the spotify tab plays at `speed`; slowed, again during one of emo's own pauses. Then it moves Spotify `SONG_END_FROM` before its song's end and watches the song end on its own. After each change it prints when Spotify reported the new position and title (polled, and by the session's events), when emo showed the title and dropped the old song's sound, and where pieces of Spotify's sound from around the change play in emo's own sound, found by correlation in a recording of each. It checks that emo's title changes within `FOLLOW` of the new song's sound in emo, that a skip drops the old song within `FOLLOW` and plays the new one from 1 s in on time, and that a song's own end is no jump. With one song in Spotify's queue, a change starts the same song again and the title check can't run. Then it goes back to the song and spot Spotify was on. With a folder, it saves both recordings around each change as WAV files.

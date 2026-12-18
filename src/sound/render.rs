@@ -1,15 +1,15 @@
-//! Export's render (docs/export.md): the whole song through the same resampler and reverb as
-//! playback, at the playback rate, plus the reverb's tail. Turned down only if it would clip; the
-//! silent end of the tail is cut.
+//! Export's render (docs/export.md): the whole song through the same resampler, bass boost, reverb
+//! and limiter as playback, at the playback rate, plus the reverb's tail. The silent end of the tail
+//! is cut.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use super::bass::{Shelf, BASS_MAX_DB};
+use super::limiter::Limiter;
 use super::resample::{Resampler, Slices};
 use super::reverb::{convolve, REVERB_LENGTH};
 use super::{mix_gains, Song};
 
-/// An export louder than this is turned down to it, so it never clips.
-const EXPORT_PEAK: f32 = 0.95;
 /// The reverb tail is cut where it falls below this (-80 dB).
 const EXPORT_SILENCE: f32 = 1e-4;
 /// Frames each thread resamples at a time, between progress reports.
@@ -22,8 +22,18 @@ pub struct Rendered {
     pub rate: u32,
 }
 
-/// Renders `song` at `speed` with `reverb` (0 to 1) at `rate`. `progress` gets the fraction done.
-pub fn render(song: &Song, speed: f64, reverb: f64, rate: u32, progress: &(dyn Fn(f64) + Sync)) -> Rendered {
+/// The sliders an export is rendered with.
+pub struct Effects {
+    pub speed: f64,
+    /// 0 to 1.
+    pub reverb: f64,
+    /// 0 to 1.
+    pub bass: f64,
+}
+
+/// Renders `song` with `effects` at `rate`. `progress` gets the fraction done.
+pub fn render(song: &Song, effects: &Effects, rate: u32, progress: &(dyn Fn(f64) + Sync)) -> Rendered {
+    let Effects { speed, reverb, bass } = *effects;
     let song_frames = (song.duration() / speed * rate as f64).ceil() as usize;
     let tail_frames = if reverb > 0.0 {
         (REVERB_LENGTH * rate as f64).ceil() as usize
@@ -32,7 +42,14 @@ pub fn render(song: &Song, speed: f64, reverb: f64, rate: u32, progress: &(dyn F
     };
     let step = speed * song.rate as f64 / rate as f64;
     let share = if reverb > 0.0 { RESAMPLE_SHARE } else { 1.0 };
-    let dry = resample(song, step, song_frames, &|done| progress(done * share));
+    let mut dry = resample(song, step, song_frames, &|done| progress(done * share));
+    if bass > 0.0 {
+        let mut shelf = Shelf::new(bass * BASS_MAX_DB, rate);
+        let [left, right] = &mut dry;
+        for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+            [*l, *r] = shelf.frame([*l, *r]);
+        }
+    }
     let mut channels = if reverb > 0.0 {
         let total = song_frames + tail_frames;
         let wet = convolve([&dry[0], &dry[1]], rate, total, &|done| {
@@ -50,29 +67,37 @@ pub fn render(song: &Song, speed: f64, reverb: f64, rate: u32, progress: &(dyn F
     } else {
         dry
     };
-    // The loudest sample, and where the tail falls silent.
-    let mut peak = 0.0f32;
+    limit(&mut channels, rate);
+    // Where the tail falls silent.
     let mut frames = song_frames;
     for data in &channels {
         for (i, value) in data.iter().enumerate() {
-            let level = value.abs();
-            peak = peak.max(level);
-            if level > EXPORT_SILENCE && i >= frames {
+            if value.abs() > EXPORT_SILENCE && i >= frames {
                 frames = i + 1;
             }
         }
     }
     for data in &mut channels {
         data.truncate(frames);
-        if peak > EXPORT_PEAK {
-            let gain = EXPORT_PEAK / peak;
-            for value in data.iter_mut() {
-                *value *= gain;
-            }
-        }
     }
     progress(1.0);
     Rendered { channels, rate }
+}
+
+/// Both channels through the limiter, in place; its latency is taken back out.
+fn limit(channels: &mut [Vec<f32>; 2], rate: u32) {
+    let mut limiter = Limiter::new(rate);
+    let latency = limiter.latency();
+    let [left, right] = channels;
+    let frames = left.len();
+    for i in 0..frames + latency {
+        let input = if i < frames { [left[i], right[i]] } else { [0.0; 2] };
+        let [l, r] = limiter.frame(input);
+        if i >= latency {
+            left[i - latency] = l;
+            right[i - latency] = r;
+        }
+    }
 }
 
 /// The song read at `step` source frames per output frame, `frames` long, across threads.
@@ -114,6 +139,7 @@ fn resample(song: &Song, step: f64, frames: usize, progress: &(dyn Fn(f64) + Syn
 
 #[cfg(test)]
 mod tests {
+    use super::super::limiter::LIMIT_CEILING;
     use super::*;
 
     fn song() -> Song {
@@ -137,7 +163,16 @@ mod tests {
             channels: vec![tone(0.03), tone(0.05)],
         };
         let started = std::time::Instant::now();
-        let rendered = render(&song, 0.8, 0.35, 48000, &|_| {});
+        let rendered = render(
+            &song,
+            &Effects {
+                speed: 0.8,
+                reverb: 0.35,
+                bass: 0.5,
+            },
+            48000,
+            &|_| {},
+        );
         println!(
             "{:.1} s of output rendered in {:?}",
             rendered.channels[0].len() as f64 / 48000.0,
@@ -147,21 +182,39 @@ mod tests {
 
     #[test]
     fn renders_the_song_at_its_speed() {
-        let rendered = render(&song(), 0.8, 0.0, 48000, &|_| {});
+        let rendered = render(
+            &song(),
+            &Effects {
+                speed: 0.8,
+                reverb: 0.0,
+                bass: 0.0,
+            },
+            48000,
+            &|_| {},
+        );
         // One second of song at 0.8× is 1.25 s heard.
         assert_eq!(rendered.channels[0].len(), 60000);
         let peak = rendered.channels[0].iter().fold(0f32, |m, v| m.max(v.abs()));
-        assert!(peak <= EXPORT_PEAK + 1e-6 && peak > 0.8, "{peak}");
+        assert!(peak <= LIMIT_CEILING + 1e-6 && peak > 0.8, "{peak}");
     }
 
     #[test]
     fn adds_the_tail_and_never_clips() {
         let reported = std::sync::Mutex::new(Vec::new());
-        let rendered = render(&song(), 1.0, 0.5, 48000, &|p| reported.lock().unwrap().push(p));
+        let rendered = render(
+            &song(),
+            &Effects {
+                speed: 1.0,
+                reverb: 0.5,
+                bass: 1.0,
+            },
+            48000,
+            &|p| reported.lock().unwrap().push(p),
+        );
         let frames = rendered.channels[0].len();
         assert!(frames > 48000 && frames <= 48000 + 192000, "{frames}");
         let peak = rendered.channels.iter().flatten().fold(0f32, |m, v| m.max(v.abs()));
-        assert!(peak <= EXPORT_PEAK + 1e-6, "{peak}");
+        assert!(peak <= LIMIT_CEILING + 1e-6, "{peak}");
         let reported = reported.into_inner().unwrap();
         assert_eq!(reported.last(), Some(&1.0));
         assert!(reported.iter().all(|p| (0.0..=1.0).contains(p)));

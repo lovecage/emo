@@ -4,7 +4,7 @@
 //!   cargo run --example e2e -- [--exe <emo.exe>] formats <file>...
 //!   cargo run --example e2e -- [--exe <emo.exe>] play <file>
 //!   cargo run --example e2e -- [--exe <emo.exe>] link <url>...
-//!   cargo run --example e2e -- [--exe <emo.exe>] render <file> <speed> <reverb> [<out.mp3|out.wav>]
+//!   cargo run --example e2e -- [--exe <emo.exe>] render <file> <speed> <reverb> <bass> [<out.mp3|out.wav>]
 //!   cargo run --example e2e -- [--exe <emo.exe>] live [<seconds> [<speed>]]
 //!   cargo run --example e2e -- [--exe <emo.exe>] retab [<seconds> [<speed>]]
 //!   cargo run --example e2e -- [--exe <emo.exe>] hold
@@ -241,9 +241,10 @@ impl Emo {
     }
 
     /// Types `file` into the open or save dialog's file name box and confirms it.
-    fn fill_dialog(&self, boxes: &[&str], file: &Path) -> Result {
+    /// Types `file` into a file dialog and presses OK. Returns the name the dialog suggested.
+    fn fill_dialog(&self, boxes: &[&str], file: &Path) -> Result<String> {
         let dialog = wait(|| window_of(self.child.id(), "#32770")).ok_or("no file dialog")?;
-        unsafe {
+        let suggested = unsafe {
             let element = self.automation.ElementFromHandle(dialog).map_err(|e| e.to_string())?;
             // The file name box: a combo box with an edit inside.
             let combo = wait(|| boxes.iter().find_map(|id| self.element(&element, id))).ok_or("no file name box")?;
@@ -258,30 +259,35 @@ impl Emo {
                 box_ = combo_edit(dialog).ok_or("no edit control in the file name box")?;
             }
             let path = file.to_string_lossy().trim_start_matches(r"\\?\").to_string();
+            // Asked of the box itself: GetWindowText can't read another program's edit control.
+            let read = || {
+                let mut text = [0u16; 1024];
+                let length = SendMessageW(
+                    box_,
+                    WM_GETTEXT,
+                    Some(WPARAM(text.len())),
+                    Some(LPARAM(text.as_mut_ptr() as isize)),
+                )
+                .0 as usize;
+                String::from_utf16_lossy(&text[..length])
+            };
+            let suggested = read();
             SendMessageW(box_, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
             for unit in path.encode_utf16() {
                 SendMessageW(box_, WM_CHAR, Some(WPARAM(unit as usize)), Some(LPARAM(1)));
             }
             // Only the path typed: anything else would save or open somewhere else.
-            // Asked of the box itself: GetWindowText can't read another program's edit control.
-            let mut text = [0u16; 1024];
-            let length = SendMessageW(
-                box_,
-                WM_GETTEXT,
-                Some(WPARAM(text.len())),
-                Some(LPARAM(text.as_mut_ptr() as isize)),
-            )
-            .0 as usize;
-            let typed = String::from_utf16_lossy(&text[..length]);
+            let typed = read();
             if typed != path {
                 let _ = PostMessageW(Some(dialog), WM_COMMAND, WPARAM(2), LPARAM(0));
                 return Err(format!("the file name box says {typed:?}, not the path"));
             }
             // The dialog's OK, as Enter in the file name box sends it.
             PostMessageW(Some(dialog), WM_COMMAND, WPARAM(1), LPARAM(0)).map_err(|e| e.to_string())?;
-        }
-        wait(|| window_of(self.child.id(), "#32770").is_none().then_some(()))
-            .ok_or_else(|| "the file dialog stayed open".into())
+            suggested
+        };
+        wait(|| window_of(self.child.id(), "#32770").is_none().then_some(())).ok_or("the file dialog stayed open")?;
+        Ok(suggested)
     }
 
     /// In the spotify tab: when Spotify is paused, plays it with emo's play button, as a user would.
@@ -568,8 +574,8 @@ fn link(emo: &mut Emo, urls: &[String], checks: &mut Checks) -> Result {
 }
 
 fn render(emo: &mut Emo, args: &[String], checks: &mut Checks) -> Result {
-    let [file, speed, reverb, rest @ ..] = args else {
-        return Err("render <file> <speed> <reverb> [<out>]".into());
+    let [file, speed, reverb, bass, rest @ ..] = args else {
+        return Err("render <file> <speed> <reverb> <bass> [<out>]".into());
     };
     let out = match rest.first() {
         Some(out) => std::path::absolute(out).map_err(|e| e.to_string())?,
@@ -586,9 +592,11 @@ fn render(emo: &mut Emo, args: &[String], checks: &mut Checks) -> Result {
     emo.invoke("play")?;
     emo.set("speed", speed.parse().map_err(|_| "speed")?)?;
     emo.set("reverb", reverb.parse().map_err(|_| "reverb")?)?;
+    emo.set("bass", bass.parse().map_err(|_| "bass")?)?;
     emo.set_value("format", format)?;
     emo.invoke("export")?;
-    emo.fill_dialog(&["FileNameControlHost"], &out)?;
+    let suggested = emo.fill_dialog(&["FileNameControlHost"], &out)?;
+    checks.check(suggested.starts_with("emo_"), &format!("suggests {suggested:?}"));
     let started = Instant::now();
     let mut rendered = None;
     let status = wait_for(Duration::from_secs(120), || {
@@ -602,7 +610,7 @@ fn render(emo: &mut Emo, args: &[String], checks: &mut Checks) -> Result {
     let saved = started.elapsed();
     let size = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
     println!(
-        "  {} at {speed}x, reverb {reverb}: rendered in {:.2} s, saved in {:.2} s, {size} bytes: {status}",
+        "  {} at {speed}x, reverb {reverb}, bass {bass}: rendered in {:.2} s, saved in {:.2} s, {size} bytes: {status}",
         Path::new(file).file_name().unwrap().to_string_lossy(),
         rendered.unwrap_or(saved).as_secs_f64(),
         (saved - rendered.unwrap_or(saved)).as_secs_f64(),
@@ -617,11 +625,11 @@ fn render(emo: &mut Emo, args: &[String], checks: &mut Checks) -> Result {
     Ok(())
 }
 
-/// Opens the spotify tab at `speed` for `seconds`, then goes back to the song tab. Prints each jump
-/// and join with what emo saw as it comes, what the tab shows when that changes, and how far behind
-/// it is every 10 s. Slowed down, emo should pause and rewind Spotify to stay within its lead, and
-/// join over the fades on the sound. Needs a Spotify app with a song; a paused one is played with
-/// emo's button and paused again at the end. Prints no song names.
+/// Opens the spotify tab at `speed`, the bass boost at half, for `seconds`, then goes back to the
+/// song tab. Prints each jump and join with what emo saw as it comes, what the tab shows when that
+/// changes, and how far behind it is every 10 s. Slowed down, emo should pause and rewind Spotify to
+/// stay within its lead, and join over the fades on the sound. Needs a Spotify app with a song; a
+/// paused one is played with emo's button and paused again at the end. Prints no song names.
 fn live(emo: &mut Emo, args: &[String], checks: &mut Checks) -> Result {
     let seconds: u64 = args.first().and_then(|s| s.parse().ok()).unwrap_or(8);
     let speed: f64 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(1.0);
@@ -629,6 +637,7 @@ fn live(emo: &mut Emo, args: &[String], checks: &mut Checks) -> Result {
     emo.select("tab-spotify")?;
     let started_spotify = emo.start_spotify()?;
     emo.set("live-speed", speed)?;
+    emo.set("live-bass", 0.5)?;
     let (mut songs, mut paused, mut most) = (0, 0, 0.0f64);
     let (mut last_title, mut last_state, mut shown) = (String::new(), String::new(), String::new());
     let mut seen_lines = printed;

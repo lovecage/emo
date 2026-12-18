@@ -1,6 +1,6 @@
 # Sound
 
-emo's sound is Rust, in `src/sound/`: decoding, the speed change, the reverb, playback and the export render (the owner's "convert emo to full rust", 2026-12-17).
+emo's sound is Rust, in `src/sound/`: decoding, the speed change, the bass boost, the reverb, the limiter, playback and the export render (the owner's "convert emo to full rust", 2026-12-17).
 
 ## Decoding
 
@@ -16,13 +16,15 @@ Measured on 2026-12-17 against ffmpeg (`decodes_like_ffmpeg`, `docs/testing.md`)
 
 ## The chain
 
-The player reads the song through the resampler, then a dry and a reverb path mixed with equal-power gains. The spotify tab's sound comes in at the same point (`docs/live.md`).
+The player reads the song through the resampler and the bass boost, then a dry and a reverb path mixed with equal-power gains, then the limiter. The spotify tab's sound comes in after the resampler (`docs/live.md`).
 
 - **Speed:** `resample::Resampler` reads `speed × file rate ÷ output rate` source frames per output frame, so pitch follows speed: the "slowed" and "nightcore" sound. The owner chose this over a pitch-keeping switch (2026-12-14). Its range is `SPEED_MIN` to `SPEED_MAX`.
 - The resampler is a Kaiser-windowed sinc (`RESAMPLE_BETA`) with `RESAMPLE_ZEROS` zero crossings a side, read from a table of `RESAMPLE_PHASES` steps per crossing. Its cutoff sits at `RESAMPLE_CUTOFF` of the lower of the two Nyquist frequencies, so a sped-up song, or a file above the output's rate, doesn't alias. Each output frame is scaled by its weights' sum, so the bass keeps its level exactly. At 1× on a file at the output's rate, samples pass through untouched. It replaced Chromium's linear interpolation, which dulled the top octave (the owner's pick, 2026-12-17).
 - **Reverb** is an equal-power mix: `dry = cos(amount·π/2)`, `wet = sin(amount·π/2)`. Changes glide with a time constant of `MIX_SMOOTHING`, so a moving slider makes no zipper noise.
 - The convolver runs only while the reverb is on, or while its gain or tail fades out. At 0 its input is cut and its tail plays out, as the old window disconnected it.
 - Reverb comes after the speed change, so the hall's tail is never slowed down.
+- **Bass boost** (`bass.rs`) comes before the reverb, so the hall rings with the boosted bass. The slider's 0 to 100% is a boost of 0 to `BASS_MAX_DB` dB, linear in dB, on a low shelf (the RBJ cookbook's, slope 1) with its corner at `BASS_FREQ`. A change glides over `MIX_SMOOTHING`, the shelf's coefficients following it in steps of `BASS_STEP` dB. Once the boost has glided back under `SILENT_BASS`, the shelf stops and the sound passes untouched. `BASS_MAX_DB` keeps the boost musical: far stronger ones distort on most speakers.
+- **The limiter** (`limiter.rs`) is the last step. It looks `LIMIT_LOOKAHEAD` ahead, turns both channels down together over that time so no sample goes over `LIMIT_CEILING`, and lets the gain back up with a time constant of `LIMIT_RELEASE`. Without it the bass boost would push loud songs past full scale, which the output can't play: the peaks are cut off and crackle. Loud songs with reverb could already go past it. Sound under the ceiling passes untouched, `LIMIT_LOOKAHEAD` late. Export uses the same limiter, so the file sounds as playback did (`docs/export.md`).
 - **Volume** is the song tab's own gain, heard as the square of the slider's value, which is closer to how loudness feels. It is for listening only: export leaves it out. emo keeps it in the file `volume` in its app-data folder, written when the slider is let go. The spotify tab has no volume of its own: Spotify's own slider sets it (the owner's call, 2026-12-14).
 
 ## The hall
@@ -36,7 +38,7 @@ The player reads the song through the resampler, then a dry and a reverb path mi
 
 Playback convolves in uniformly partitioned segments, their partition size growing `LIVE_BLOCK_GROWTH` times along the impulse up to `LIVE_BLOCK_MAX`. A partition of size b starts b frames into the impulse, and the first is no longer than the hall's silent start (`REVERB_PREDELAY`), so each partition's output is ready before it's heard: the reverb adds no delay and equals plain convolution. Two real channels share each complex FFT. Export convolves in partitions of `OFFLINE_BLOCK`, split across threads.
 
-Measured on 2026-12-17, release build: the live reverb takes 0.54% of one core, and its slowest 10 ms chunk took 2 ms, well inside the player's buffer (`BUFFER_DURATION`).
+Measured on 2026-12-17, release build: the live reverb takes 0.54% of one core, and its slowest 10 ms chunk took 2 ms, well inside the player's buffer (`BUFFER_DURATION`). On 2026-12-18 the bass boost and the limiter together took 0.09% of one core (60 s of stereo in 56 ms).
 
 ## Playback
 
@@ -44,7 +46,7 @@ Measured on 2026-12-17, release build: the live reverb takes 0.54% of one core, 
 - It plays into Windows' default output device with WASAPI in shared mode, 32-bit float stereo at the device's own rate, filling the stream's buffer (`BUFFER_DURATION`) each time Windows asks.
 - It follows the default device as it changes, and survives the device's removal. With no device it keeps time by rendering into nothing, and looks for one every `NO_DEVICE_RETRY`.
 - After `IDLE_STOP` with nothing playing and the reverb's tail gone, it stops the stream so the device can sleep, and starts it again on play.
-- The window sends commands (load, play, pause, seek, speed, reverb, volume, the spotify tab's ring) through a channel and wakes the thread with an event; the thread reports the position and whether it plays. Until the thread has taken a command, the window shows the state that command sets, as Web Audio's state did.
+- The window sends commands (load, play, pause, seek, speed, reverb, bass, volume, the spotify tab's ring) through a channel and wakes the thread with an event; the thread reports the position and whether it plays. Until the thread has taken a command, the window shows the state that command sets, as Web Audio's state did.
 - Play at the song's end starts it over, and so does a seek to the very end while playing, as before.
 - The times on screen are as heard: song seconds divided by the speed.
 

@@ -127,6 +127,7 @@ pub enum Id {
     Seek,
     Speed,
     Reverb,
+    Bass,
     Format,
     FormatMp3,
     FormatWav,
@@ -134,6 +135,7 @@ pub enum Id {
     LivePlay,
     LiveSpeed,
     LiveReverb,
+    LiveBass,
 }
 
 impl Id {
@@ -145,7 +147,7 @@ impl Id {
     pub fn is_slider(self) -> bool {
         matches!(
             self,
-            Id::Volume | Id::Seek | Id::Speed | Id::Reverb | Id::LiveSpeed | Id::LiveReverb
+            Id::Volume | Id::Seek | Id::Speed | Id::Reverb | Id::Bass | Id::LiveSpeed | Id::LiveReverb | Id::LiveBass
         )
     }
 }
@@ -529,6 +531,8 @@ impl Builder<'_> {
             y += PANEL_GAP;
             y = self.slider(Id::Reverb, "reverb", &percent(app.reverb), app.reverb, x, w, y);
             y += PANEL_GAP;
+            y = self.slider(Id::Bass, "bass boost", &percent(app.bass), app.bass, x, w, y);
+            y += PANEL_GAP;
 
             // The format and the export button, on the right.
             let export_w = self.text_width("export", Text::new(Style::BodyBold)) + 2.0 * BUTTON_PAD_X;
@@ -593,7 +597,9 @@ impl Builder<'_> {
         self.keyed(match id {
             Id::Speed => "speed-out",
             Id::Reverb => "reverb-out",
+            Id::Bass => "bass-out",
             Id::LiveSpeed => "live-speed-out",
+            Id::LiveBass => "live-bass-out",
             _ => "live-reverb-out",
         });
         let y = y + line + SLIDER_ROW_GAP;
@@ -741,6 +747,16 @@ impl Builder<'_> {
             "reverb",
             &percent(app.live_reverb),
             app.live_reverb,
+            x,
+            w,
+            y,
+        );
+        y += PANEL_GAP;
+        y = self.slider(
+            Id::LiveBass,
+            "bass boost",
+            &percent(app.live_bass),
+            app.live_bass,
             x,
             w,
             y,

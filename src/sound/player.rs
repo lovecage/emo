@@ -1,5 +1,5 @@
 //! Playback (docs/sound.md, *Playback*): one audio thread renders the song tab's song and the spotify
-//! tab's sound through the reverb into Windows' default output device, with WASAPI in shared mode.
+//! tab's sound through the bass boost, the reverb and the limiter into Windows' default output device, with WASAPI in shared mode.
 //! It follows the default device as it changes, plays into nothing while there is none, and stops
 //! its stream once it has been silent for `IDLE_STOP`, so the device can sleep.
 //!
@@ -25,6 +25,8 @@ use windows::Win32::System::Threading::{
     AvSetMmThreadCharacteristicsW, CreateEventW, SetEvent, WaitForMultipleObjects, WaitForSingleObject,
 };
 
+use super::bass::{Shelf, BASS_MAX_DB};
+use super::limiter::Limiter;
 use super::live::{Reader, Ring};
 use super::resample::{Resampler, Slices};
 use super::reverb::{Convolver, REVERB_LENGTH};
@@ -42,6 +44,10 @@ const NO_DEVICE_RETRY: Duration = Duration::from_secs(1);
 const IDLE_STOP: Duration = Duration::from_secs(10);
 /// A reverb gain below this is silent: the convolver stops.
 const SILENT_GAIN: f64 = 1e-5;
+/// A bass boost under this many dB is none: the shelf stops.
+const SILENT_BASS: f64 = 0.01;
+/// The shelf's coefficients follow a gliding boost in steps of this many dB.
+const BASS_STEP: f64 = 0.01;
 
 enum Command {
     Load(Arc<Song>),
@@ -50,6 +56,8 @@ enum Command {
     Seek(f64),
     Speed(f64),
     Reverb(f64),
+    /// The boost in dB.
+    Bass(f64),
     Volume(f64),
     LiveStart(Arc<Ring>, f64),
     LiveStop,
@@ -223,6 +231,12 @@ impl Player {
         self.send(Command::Reverb(amount));
     }
 
+    /// `amount`: 0 (none) to 1 (`BASS_MAX_DB`). The same bass boost serves both tabs.
+    pub fn set_bass(&mut self, amount: f64) {
+        self.expected = (self.position(), self.playing());
+        self.send(Command::Bass(amount * BASS_MAX_DB));
+    }
+
     /// The song tab's volume, 0 to 1 as the slider shows it; heard as its square, closer to how
     /// loudness feels. For listening only: an export leaves it out.
     pub fn set_volume(&mut self, level: f64) {
@@ -303,6 +317,11 @@ struct Engine {
     reverb: f64,
     dry: Glide,
     wet: Glide,
+    /// The bass boost in dB, and the boost the shelf is set to.
+    bass: Glide,
+    shelf_db: f64,
+    shelf: Shelf,
+    limiter: Limiter,
     live: Option<Reader>,
     resampler: Resampler,
     live_resampler: Resampler,
@@ -335,6 +354,10 @@ impl Engine {
             reverb: 0.0,
             dry: Glide::new(dry),
             wet: Glide::new(wet),
+            bass: Glide::new(0.0),
+            shelf_db: 0.0,
+            shelf: Shelf::new(0.0, FALLBACK_RATE),
+            limiter: Limiter::new(FALLBACK_RATE),
             live: None,
             resampler: Resampler::default(),
             live_resampler: Resampler::default(),
@@ -354,9 +377,11 @@ impl Engine {
         }
         self.rate = rate;
         self.shared.rate.store(rate, Ordering::Relaxed);
-        for glide in [&mut self.volume, &mut self.dry, &mut self.wet] {
+        for glide in [&mut self.volume, &mut self.dry, &mut self.wet, &mut self.bass] {
             glide.set_rate(rate);
         }
+        self.shelf = Shelf::new(self.shelf_db, rate);
+        self.limiter = Limiter::new(rate);
         self.convolver = Some(Convolver::new(rate));
         self.reverb_running = false;
     }
@@ -393,6 +418,7 @@ impl Engine {
                     self.dry.target = dry;
                     self.wet.target = wet;
                 }
+                Command::Bass(db) => self.bass.target = db,
                 Command::Volume(gain) => self.volume.target = gain,
                 Command::LiveStart(ring, speed) => self.live = Some(Reader::new(ring, speed)),
                 Command::LiveStop => self.live = None,
@@ -457,7 +483,30 @@ impl Engine {
         if let Some(live) = &mut self.live {
             live.play(out, self.rate, &mut self.live_resampler);
         }
+        self.boost_bass(out);
         self.mix(out);
+        self.limiter.process(out);
+    }
+
+    /// The bass boost, gliding to its target. At 0 the shelf is skipped, so the sound is untouched.
+    fn boost_bass(&mut self, out: &mut [f32]) {
+        for frame in out.chunks_exact_mut(2) {
+            if self.bass.target == 0.0 && self.bass.value < SILENT_BASS {
+                if self.shelf_db != 0.0 || self.bass.value != 0.0 {
+                    self.bass.value = 0.0;
+                    self.shelf_db = 0.0;
+                    self.shelf.set(0.0, self.rate);
+                    self.shelf.clear();
+                }
+                return;
+            }
+            let db = self.bass.next() as f64;
+            if (db - self.shelf_db).abs() >= BASS_STEP {
+                self.shelf_db = db;
+                self.shelf.set(db, self.rate);
+            }
+            [frame[0], frame[1]] = self.shelf.frame([frame[0], frame[1]]);
+        }
     }
 
     /// The dry and reverb paths, mixed.
@@ -805,6 +854,52 @@ mod tests {
         assert!(!player.playing());
         assert_eq!(player.position(), 0.0);
         println!("output rate {}", player.rate());
+    }
+
+    /// A loud bass tone boosted all the way: playback stays under the ceiling and, once the boost
+    /// has glided in, sounds as export renders it.
+    #[test]
+    fn boosts_the_bass_as_export_does() {
+        use super::super::limiter::LIMIT_CEILING;
+        use super::super::render::{render, Effects};
+        let frames = 96000;
+        let tone = (0..frames)
+            .map(|i| (std::f32::consts::TAU * 60.0 * i as f32 / 48000.0).sin() * 0.9)
+            .collect::<Vec<_>>();
+        let song = Arc::new(Song {
+            rate: 48000,
+            channels: vec![tone],
+        });
+        let (commands, mut engine) = engine();
+        commands.send((1, Command::Load(song.clone()))).unwrap();
+        commands.send((2, Command::Bass(BASS_MAX_DB))).unwrap();
+        commands.send((3, Command::Play)).unwrap();
+        engine.take_commands();
+        let mut out = vec![0.0; 2 * frames];
+        engine.render(&mut out);
+        let peak = out.iter().fold(0f32, |m, v| m.max(v.abs()));
+        assert!(peak <= LIMIT_CEILING + 1e-6, "{peak}");
+        let effects = Effects {
+            speed: 1.0,
+            reverb: 0.0,
+            bass: 1.0,
+        };
+        let rendered = render(&song, &effects, 48000, &|_| {});
+        let latency = engine.limiter.latency();
+        for i in 60000..frames {
+            let expected = rendered.channels[0][i - latency];
+            assert!((out[2 * i] - expected).abs() < 1e-3, "{i}: {} {expected}", out[2 * i]);
+        }
+        // Back at 0, the shelf stops; the limiter has let go of the loud part.
+        commands.send((4, Command::Bass(0.0))).unwrap();
+        commands.send((5, Command::Play)).unwrap();
+        engine.take_commands();
+        engine.render(&mut out);
+        assert_eq!(engine.shelf_db, 0.0);
+        let dry = song.channel(0);
+        for i in 60000..frames {
+            assert!((out[2 * i] - dry[i - latency]).abs() < 1e-5);
+        }
     }
 
     #[test]

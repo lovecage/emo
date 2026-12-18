@@ -1,8 +1,10 @@
 //! emo's sound (docs/sound.md): a song decoded into memory, played through one resampler (pitch
-//! follows speed), then a dry and a reverb path mixed with equal-power gains. Export renders the same
-//! chain offline, so the file sounds like what was heard.
+//! follows speed) and the bass boost, then a dry and a reverb path mixed with equal-power gains, then
+//! the limiter. Export renders the same chain offline, so the file sounds like what was heard.
 
+pub mod bass;
 pub mod decode;
+pub mod limiter;
 pub mod live;
 pub mod player;
 pub mod render;

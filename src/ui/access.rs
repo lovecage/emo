@@ -153,6 +153,7 @@ fn automation_id(id: Id) -> &'static str {
         Id::Seek => "seek",
         Id::Speed => "speed",
         Id::Reverb => "reverb",
+        Id::Bass => "bass",
         Id::Format => "format",
         Id::FormatMp3 => "mp3",
         Id::FormatWav => "wav",
@@ -160,6 +161,7 @@ fn automation_id(id: Id) -> &'static str {
         Id::LivePlay => "live-play",
         Id::LiveSpeed => "live-speed",
         Id::LiveReverb => "live-reverb",
+        Id::LiveBass => "live-bass",
     }
 }
 

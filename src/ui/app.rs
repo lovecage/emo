@@ -15,7 +15,7 @@ use crate::live::{self, Live, LIVE_LEAD_MAX};
 use crate::sound::decode::decode;
 use crate::sound::live::Ring;
 use crate::sound::player::Player;
-use crate::sound::render::render;
+use crate::sound::render::{render, Effects};
 use crate::sound::{Song, SPEED_MAX, SPEED_MIN};
 use crate::update;
 
@@ -184,6 +184,7 @@ pub struct App {
     pub seeking: Option<f64>,
     pub speed: f64,
     pub reverb: f64,
+    pub bass: f64,
     pub volume: f64,
     pub format: Format,
     pub format_open: bool,
@@ -195,6 +196,7 @@ pub struct App {
     pub live_error: Option<String>,
     pub live_speed: f64,
     pub live_reverb: f64,
+    pub live_bass: f64,
     /// Seconds of song emo is behind Spotify.
     pub behind: f64,
     live_ring: Option<Arc<Ring>>,
@@ -235,6 +237,7 @@ impl App {
             seeking: None,
             speed: 1.0,
             reverb: 0.0,
+            bass: 0.0,
             volume,
             format: Format::Mp3,
             format_open: false,
@@ -245,6 +248,7 @@ impl App {
             live_error: None,
             live_speed: 1.0,
             live_reverb: 0.0,
+            live_bass: 0.0,
             behind: 0.0,
             live_ring: None,
             hover: None,
@@ -338,7 +342,7 @@ impl App {
             if self.player.playing() {
                 self.player.pause();
             }
-            self.apply_reverb();
+            self.apply_effects();
             let ring = Arc::new(Ring::new(self.player.rate()));
             self.player.live_start(ring.clone(), self.live_speed);
             let notify = self.notify.clone();
@@ -352,7 +356,7 @@ impl App {
             self.player.live_stop();
             self.live.send(Order::Stop);
             self.live_ring = None;
-            self.apply_reverb();
+            self.apply_effects();
         }
     }
 
@@ -558,6 +562,8 @@ impl App {
             Id::Reverb => self.reverb,
             Id::LiveSpeed => self.live_speed_fraction(),
             Id::LiveReverb => self.live_reverb,
+            Id::Bass => self.bass,
+            Id::LiveBass => self.live_bass,
             _ => 0.0,
         }
     }
@@ -602,7 +608,7 @@ impl App {
             }
             Id::Reverb => {
                 self.reverb = round2(f);
-                self.apply_reverb();
+                self.apply_effects();
             }
             Id::LiveSpeed => {
                 self.live_speed = round2(SPEED_MIN + f * (LIVE_SPEED_MAX - SPEED_MIN));
@@ -610,7 +616,15 @@ impl App {
             }
             Id::LiveReverb => {
                 self.live_reverb = round2(f);
-                self.apply_reverb();
+                self.apply_effects();
+            }
+            Id::Bass => {
+                self.bass = round2(f);
+                self.apply_effects();
+            }
+            Id::LiveBass => {
+                self.live_bass = round2(f);
+                self.apply_effects();
             }
             _ => {}
         }
@@ -622,7 +636,7 @@ impl App {
             Id::Volume => 1.0,
             Id::Speed => (1.0 - SPEED_MIN) / (SPEED_MAX - SPEED_MIN),
             Id::LiveSpeed => 1.0,
-            Id::Reverb | Id::LiveReverb => 0.0,
+            Id::Reverb | Id::LiveReverb | Id::Bass | Id::LiveBass => 0.0,
             _ => return,
         };
         self.set_slider(id, fraction, true);
@@ -646,19 +660,20 @@ impl App {
         self.set_slider(id, next, true);
     }
 
-    /// The reverb is shared: the open tab's slider sets it.
-    fn apply_reverb(&mut self) {
-        let amount = match self.tab {
-            Tab::Song => self.reverb,
-            Tab::Spotify => self.live_reverb,
+    /// The reverb and the bass boost are shared: the open tab's sliders set them.
+    fn apply_effects(&mut self) {
+        let (reverb, bass) = match self.tab {
+            Tab::Song => (self.reverb, self.bass),
+            Tab::Spotify => (self.live_reverb, self.live_bass),
         };
-        self.player.set_reverb(amount);
+        self.player.set_reverb(reverb);
+        self.player.set_bass(bass);
     }
 
     // Export --------------------------------------------------------------------------------------
 
-    /// "Song (slowed + reverb)", "Song (sped up)", or just "Song".
-    fn export_name(&self) -> String {
+    /// The title tag: "Song (slowed + reverb + bass boosted)", "Song (sped up)", or just "Song".
+    fn export_title(&self) -> String {
         let title = self.song.as_ref().map_or("", |s| s.title.as_str());
         let speed_word = if self.speed < 1.0 {
             "slowed"
@@ -667,10 +682,14 @@ impl App {
         } else {
             ""
         };
-        let words: Vec<&str> = [speed_word, if self.reverb > 0.0 { "reverb" } else { "" }]
-            .into_iter()
-            .filter(|w| !w.is_empty())
-            .collect();
+        let words: Vec<&str> = [
+            speed_word,
+            if self.reverb > 0.0 { "reverb" } else { "" },
+            if self.bass > 0.0 { "bass boosted" } else { "" },
+        ]
+        .into_iter()
+        .filter(|w| !w.is_empty())
+        .collect();
         if words.is_empty() {
             title.to_string()
         } else {
@@ -678,9 +697,15 @@ impl App {
         }
     }
 
-    /// The suggested file name for an export, or `None` when there's nothing to export now.
+    /// The suggested file name for an export, "emo_Song", or `None` when there's nothing to export now.
     pub fn export_file_name(&self) -> Option<String> {
-        (!self.exporting && self.player.song().is_some()).then(|| export::file_name(&self.export_name()))
+        let title = self.song.as_ref().map_or("", |s| s.title.as_str());
+        let name = if title.trim().is_empty() {
+            "emo".to_string()
+        } else {
+            format!("emo_{title}")
+        };
+        (!self.exporting && self.player.song().is_some()).then(|| export::file_name(&name))
     }
 
     /// Renders and saves the song to `path`, chosen in the save dialog.
@@ -691,14 +716,19 @@ impl App {
         if self.exporting {
             return;
         }
-        let name = self.export_name();
+        let name = self.export_title();
         self.exporting = true;
         self.show_status("rendering…", Some(0.0), false);
-        let (speed, reverb, rate, format) = (self.speed, self.reverb, self.player.rate(), self.format);
+        let effects = Effects {
+            speed: self.speed,
+            reverb: self.reverb,
+            bass: self.bass,
+        };
+        let (rate, format) = (self.player.rate(), self.format);
         let artist = self.song.as_ref().map(|s| s.artist.clone()).unwrap_or_default();
         let notify = self.notify.clone();
         std::thread::spawn(move || {
-            let rendered = render(&song, speed, reverb, rate, &|p| notify.send(Event::ExportProgress(p)));
+            let rendered = render(&song, &effects, rate, &|p| notify.send(Event::ExportProgress(p)));
             notify.send(Event::ExportSaving);
             let saved = export::save(&path, format, &rendered, &name, &artist).map(|()| {
                 path.file_name()

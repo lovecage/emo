@@ -37,7 +37,7 @@ The link box is a Windows edit control, so typing, IME input, selection, undo an
 
 ## Screen readers
 
-`access.rs` gives UI Automation every control and text: tabs as tab items, buttons, sliders with their values and ranges, the format as a combo box with its list, texts by their words. Each has an automation id, the old page's element id (`play`, `seek`, `speed`, `status`, `title`, `live-state`…), which the end-to-end test finds it by. UI Automation reads the edit control by itself; emo names it by its placeholder, as Chromium named the page's input.
+`access.rs` gives UI Automation every control and text: tabs as tab items, buttons, sliders with their values and ranges, the format as a combo box with its list, texts by their words. Each has an automation id, the old page's element id (`play`, `seek`, `speed`, `status`, `title`, `live-state`…), which the end-to-end test finds it by; the bass boost sliders, which the page didn't have, are `bass` and `live-bass`. UI Automation reads the edit control by itself; emo names it by its placeholder, as Chromium named the page's input.
 
 ## Threads
 

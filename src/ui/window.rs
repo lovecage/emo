@@ -593,7 +593,9 @@ pub fn tip(element: &view::Element) -> Option<String> {
     match (element.id, &element.look) {
         (Some(Id::Open), _) => Some("open a file".into()),
         (Some(Id::Volume), _) => Some("volume (double-click to reset)".into()),
-        (Some(Id::Speed | Id::Reverb | Id::LiveSpeed | Id::LiveReverb), _) => Some("double-click to reset".into()),
+        (Some(Id::Speed | Id::Reverb | Id::Bass | Id::LiveSpeed | Id::LiveReverb | Id::LiveBass), _) => {
+            Some("double-click to reset".into())
+        }
         (None, Look::Label { text, layout, .. }) if layout.style == Style::Title => Some(text.clone()),
         _ => None,
     }
