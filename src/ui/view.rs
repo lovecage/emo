@@ -277,6 +277,19 @@ pub fn build(app: &App, painter: &Painter, colors: &Colors, width: f32) -> Frame
         Tab::Song => y = b.song_tab(app, left, inner, y),
         Tab::Spotify => y = b.spotify_tab(app, left, inner, y),
     }
+
+    y += GAP;
+    let line = Style::Small.line();
+    let version = format!("emo {}", env!("CARGO_PKG_VERSION"));
+    b.label(
+        &version,
+        Rect::new(left, y, inner, line),
+        Text::new(Style::Small),
+        colors.muted,
+    );
+    b.keyed("version");
+    y += line;
+
     Frame {
         elements: b.elements,
         height: y + MAIN_PAD_Y,

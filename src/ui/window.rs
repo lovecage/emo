@@ -12,7 +12,7 @@ use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, W
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, EndPaint, GetDC, InvalidateRect, ReleaseDC,
-    ScreenToClient, SelectObject, SetBkColor, SetBkMode, SetTextColor, TextOutW, CLEARTYPE_QUALITY,
+    ScreenToClient, SelectObject, SetBkColor, SetBkMode, SetTextColor, TextOutW, UpdateWindow, CLEARTYPE_QUALITY,
     CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, FW_NORMAL, HBRUSH, HFONT, OUT_DEFAULT_PRECIS, PAINTSTRUCT, TRANSPARENT,
 };
 use windows::Win32::System::DataExchange::{
@@ -41,6 +41,7 @@ use super::app::{App, Event, SliderKey, Tab};
 use super::paint::{Painter, Rect, Style};
 use super::view::{self, slider_fraction, Colors, Frame, Id, Look};
 use super::{access, dialogs, drop};
+use crate::update::Handoff;
 
 /// The window's first size and its smallest, as the old window had them.
 const WIDTH: f32 = 460.0;
@@ -80,7 +81,7 @@ impl Notifier {
     }
 }
 
-/// The window's handles, for the app to change the link box and close the window.
+/// The window's handles, for the app to change the link box and hand the window over.
 #[derive(Clone, Copy)]
 pub struct Win {
     pub hwnd: HWND,
@@ -135,10 +136,20 @@ impl Win {
         }
     }
 
-    /// Closes the window, after the message being handled.
-    pub fn close(&self) {
+    /// Where the window sits, for the new emo to take its place (`update::Handoff`).
+    pub fn placement(&self) -> Handoff {
+        let mut placement = WINDOWPLACEMENT {
+            length: size_of::<WINDOWPLACEMENT>() as u32,
+            ..Default::default()
+        };
         unsafe {
-            let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+            let _ = GetWindowPlacement(self.hwnd, &mut placement);
+        }
+        let r = placement.rcNormalPosition;
+        Handoff {
+            window: self.hwnd.0 as isize,
+            rect: [r.left, r.top, r.right, r.bottom],
+            maximized: placement.showCmd == SW_SHOWMAXIMIZED.0 as u32,
         }
     }
 }
@@ -739,8 +750,9 @@ fn clipboard_text(hwnd: HWND) -> Option<String> {
     }
 }
 
-/// Opens the window and runs it until it closes.
-pub fn run(app_data: PathBuf) {
+/// Opens the window and runs it until it closes. With `handoff`, it opens where the replaced emo's
+/// window was, and closes that one once it has drawn.
+pub fn run(app_data: PathBuf, handoff: Option<Handoff>) {
     unsafe {
         let _ = OleInitialize(None);
         let controls = INITCOMMONCONTROLSEX {
@@ -778,6 +790,21 @@ pub fn run(app_data: PathBuf) {
         ) else {
             return;
         };
+        if let Some(handoff) = &handoff {
+            let [left, top, right, bottom] = handoff.rect;
+            let placement = WINDOWPLACEMENT {
+                length: size_of::<WINDOWPLACEMENT>() as u32,
+                showCmd: SW_HIDE.0 as u32,
+                rcNormalPosition: RECT {
+                    left,
+                    top,
+                    right,
+                    bottom,
+                },
+                ..Default::default()
+            };
+            let _ = SetWindowPlacement(hwnd, &placement);
+        }
         let dpi = GetDpiForWindow(hwnd);
         let edit = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
@@ -871,7 +898,17 @@ pub fn run(app_data: PathBuf) {
         let _ = RegisterDragDrop(hwnd, &dropper);
         dark_title_bar(hwnd);
         with_shell(|shell| shell.relayout());
-        let _ = ShowWindow(hwnd, SW_SHOW);
+        match &handoff {
+            Some(handoff) => {
+                let show = if handoff.maximized { SW_SHOWMAXIMIZED } else { SW_SHOW };
+                let _ = ShowWindow(hwnd, show);
+                let _ = UpdateWindow(hwnd);
+                close_replaced(HWND(handoff.window as _));
+            }
+            None => {
+                let _ = ShowWindow(hwnd, SW_SHOW);
+            }
+        }
 
         let mut message = MSG::default();
         while GetMessageW(&mut message, None, 0, 0).as_bool() {
@@ -885,6 +922,20 @@ pub fn run(app_data: PathBuf) {
             shell.app.close();
         }
         OleUninitialize();
+    }
+}
+
+/// Closes the replaced emo's window, once this one has drawn. The handle came from that emo; it's
+/// checked to still be an emo window of another process first.
+fn close_replaced(old: HWND) {
+    unsafe {
+        let mut class = [0u16; 8];
+        let length = GetClassNameW(old, &mut class) as usize;
+        let mut pid = 0;
+        GetWindowThreadProcessId(old, Some(&mut pid));
+        if String::from_utf16_lossy(&class[..length]) == "emo" && pid != 0 && pid != std::process::id() {
+            let _ = PostMessageW(Some(old), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
     }
 }
 

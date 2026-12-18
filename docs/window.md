@@ -20,7 +20,8 @@ emo draws its own window with Windows' Direct2D and DirectWrite, from Rust (`src
 - Compared on 2026-12-17 against 0.3.0's window, screenshot to screenshot, with no song and with a song in: the same to within a pixel or two. The link box's placeholder is Chromium's colour (`placeholder`).
 - The title bar is dark when Windows' apps use the dark theme. With a Windows contrast theme on, emo draws with that theme's colours (`colors`).
 - The window is drawn again only when something on it changes. While a song plays, that's when the seek thumb has moved a quarter of a physical pixel or the time has changed; a transition, the busy bar or a dragged slider draw every `ANIMATION_MS`. Measured on 2026-12-17, release build: emo playing a 12-second song at 0.8× with 35% reverb took 1.6% of one core, the window included (`e2e cpu`); drawing every frame had taken 4.3%.
-- The window first opens at `WIDTH` × `HEIGHT` and can't be made smaller than `MIN_WIDTH` × `MIN_HEIGHT`, in device-independent pixels; it follows each monitor's scaling. Content taller than the window scrolls with the mouse wheel, with a thin bar on the right.
+- Under both tabs, a small muted line gives emo's version ("emo <version>", from `CARGO_PKG_VERSION`; automation id `version`).
+- The window first opens at `WIDTH` × `HEIGHT` and can't be made smaller than `MIN_WIDTH` × `MIN_HEIGHT`, in device-independent pixels; it follows each monitor's scaling. After an update it opens where the old emo's window was (`docs/updates.md`). Content taller than the window scrolls with the mouse wheel, with a thin bar on the right.
 
 ## The link box
 

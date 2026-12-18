@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use emo::update::{Handoff, HANDOFF_FLAG};
 use emo::{live, temp, tools, ui};
 
 fn main() {
@@ -28,7 +29,12 @@ fn main() {
     live::restore_left_over(&app_data);
     tools::init(app_data.clone());
     std::thread::spawn(tools::update_at_startup);
-    ui::run(app_data);
+    // Started by the emo this one replaced: take its window's place (update.rs).
+    let handoff = match args.get(1) {
+        Some(flag) if flag == HANDOFF_FLAG => Handoff::parse(&args[2..]),
+        _ => None,
+    };
+    ui::run(app_data, handoff);
     temp::Job::kill_all();
     temp::remove_own();
 }

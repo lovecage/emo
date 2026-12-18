@@ -1,6 +1,7 @@
 //! emo updates itself on launch from the repo's latest GitHub release (docs/updates.md). The new
 //! `emo_windows_x64.exe` is downloaded next to the running exe, checked against the SHA-256 GitHub
-//! lists for it, swapped in, and started; the old file goes at the next launch.
+//! lists for it, and swapped in. An idle emo hands its window over to the new one; a busy one
+//! leaves it for the next launch. The old file goes at the next launch.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -24,6 +25,48 @@ const ASSET: &str = "emo_windows_x64.exe";
 /// while that emo may still be closing.
 const OLD_FILE_TRIES: u32 = 20;
 
+/// The flag a replaced emo starts the new one with, followed by `Handoff::args`.
+pub const HANDOFF_FLAG: &str = "--handoff";
+
+/// What the new emo needs to take the old one's place: the old window, to close once the new one
+/// has drawn, and where it sat, in workspace coordinates as `GetWindowPlacement` gives them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Handoff {
+    pub window: isize,
+    pub rect: [i32; 4],
+    pub maximized: bool,
+}
+
+impl Handoff {
+    pub fn args(&self) -> Vec<String> {
+        let [left, top, right, bottom] = self.rect;
+        [
+            self.window as i64,
+            left as i64,
+            top as i64,
+            right as i64,
+            bottom as i64,
+            self.maximized as i64,
+        ]
+        .map(|n| n.to_string())
+        .to_vec()
+    }
+
+    /// Reads the arguments after `HANDOFF_FLAG`.
+    pub fn parse(args: &[String]) -> Option<Handoff> {
+        let numbers: Vec<i64> = args.iter().map(|a| a.parse().ok()).collect::<Option<_>>()?;
+        let [window, left, top, right, bottom, maximized] = numbers[..] else {
+            return None;
+        };
+        let pixel = |n: i64| i32::try_from(n).ok();
+        Some(Handoff {
+            window: window as isize,
+            rect: [pixel(left)?, pixel(top)?, pixel(right)?, pixel(bottom)?],
+            maximized: maximized != 0,
+        })
+    }
+}
+
 /// The window's status line while emo updates.
 #[derive(Clone, Debug)]
 pub struct Status {
@@ -40,10 +83,10 @@ struct Release {
     sha256: String,
 }
 
-/// At launch: tidies up after the last update, then updates emo if a newer release is out.
-/// A development build stays as it was built. `status` shows each step in the window; `close`
-/// closes this emo once the new one has started.
-pub fn at_launch(status: impl Fn(Status), close: impl FnOnce()) {
+/// At launch: tidies up after the last update, then swaps in a newer release if one is out.
+/// A development build stays as it was built. `status` shows each step in the window; `ready`
+/// gets the new version and the exe, now the new release, once it's in place.
+pub fn at_launch(status: impl Fn(Status), ready: impl FnOnce(String, PathBuf)) {
     let Ok(exe) = std::env::current_exe() else { return };
     sweep(&exe);
     if cfg!(debug_assertions) {
@@ -55,14 +98,18 @@ pub fn at_launch(status: impl Fn(Status), close: impl FnOnce()) {
     match install(&exe, &release, &mut |progress| {
         show(format!("updating emo to {}…", release.version), progress, false)
     }) {
-        Ok(()) => {
-            // The new emo starts while this one closes; Spotify mode and temp folders are tidied on exit.
-            if Command::new(&exe).stdin(Stdio::null()).spawn().is_ok() {
-                close();
-            }
-        }
+        Ok(()) => ready(release.version, exe),
         Err(reason) => show(format!("couldn't update emo: {reason}"), None, true),
     }
+}
+
+/// Starts the new emo in `exe`, to take over the window `handoff` describes.
+pub fn start(exe: &Path, handoff: &Handoff) -> std::io::Result<std::process::Child> {
+    Command::new(exe)
+        .arg(HANDOFF_FLAG)
+        .args(handoff.args())
+        .stdin(Stdio::null())
+        .spawn()
 }
 
 /// The latest release, when it's newer than this emo. Quietly nothing when offline.
@@ -287,6 +334,20 @@ mod tests {
         // A browser's partial download in the same Downloads folder stays.
         assert_eq!(update_file("emo.exe", "emo.exe.part"), None);
         assert_eq!(update_file("emo_windows_x64.exe", "other.zip.1234.part"), None);
+    }
+
+    #[test]
+    fn hands_the_window_over_by_its_arguments() {
+        let handoff = Handoff {
+            window: 0x1a2b3c,
+            rect: [-1910, 40, -1000, 900],
+            maximized: true,
+        };
+        assert_eq!(Handoff::parse(&handoff.args()), Some(handoff));
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(Handoff::parse(&args(&["1", "2", "3", "4", "5"])), None);
+        assert_eq!(Handoff::parse(&args(&["1", "2", "3", "4", "5", "x"])), None);
+        assert_eq!(Handoff::parse(&args(&["1", "2", "3", "4", "9999999999", "0"])), None);
     }
 
     #[test]

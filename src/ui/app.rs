@@ -2,7 +2,7 @@
 //! a link, the transport, the sliders, export, and the spotify tab. Long work runs on other threads
 //! and reports back as `Event`s.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -38,8 +38,11 @@ const PAGE_STEP: f64 = 0.1;
 /// What other threads report to the window.
 pub enum Event {
     Update(update::Status),
-    /// A newer emo has started: this one closes.
-    UpdateClose,
+    /// A newer emo is in place of this one's exe: it takes over the window, or starts next time.
+    UpdateReady {
+        version: String,
+        exe: PathBuf,
+    },
     LinkStatus {
         request: u64,
         text: String,
@@ -278,13 +281,47 @@ impl App {
 
     /// Starts the update check, which reports through the status line.
     pub fn start_update(&self) {
-        let (status, close) = (self.notify.clone(), self.notify.clone());
+        let (status, ready) = (self.notify.clone(), self.notify.clone());
         std::thread::spawn(move || {
             update::at_launch(
                 move |s| status.send(Event::Update(s)),
-                move || close.send(Event::UpdateClose),
+                move |version, exe| ready.send(Event::UpdateReady { version, exe }),
             )
         });
+    }
+
+    /// Whether closing now would lose something: a song, a load, an export, Spotify mode, a link.
+    fn in_use(&self) -> bool {
+        self.song.is_some()
+            || self.tab == Tab::Spotify
+            || self.exporting
+            || self.loading()
+            || !self.win.link_text().is_empty()
+    }
+
+    /// A file or a link is loading: its status line has a cancel.
+    fn loading(&self) -> bool {
+        self.status.as_ref().is_some_and(|s| s.cancel)
+    }
+
+    /// Starts the new emo in this window's place; it closes this one once it has drawn. Should it
+    /// end before that, this window stays, and the new emo starts next time.
+    fn hand_off(&mut self, version: String, exe: &Path) {
+        match update::start(exe, &self.win.placement()) {
+            Ok(mut child) => {
+                let notify = self.notify.clone();
+                std::thread::spawn(move || {
+                    if child.wait().is_ok() {
+                        notify.send(Event::Update(update::Status {
+                            text: format!("couldn't start emo {version}: it starts next time"),
+                            progress: None,
+                            error: true,
+                        }));
+                    }
+                });
+            }
+            Err(e) => self.show_error(&format!("couldn't start emo {version}: {e}")),
+        }
     }
 
     /// Ends everything that must end before emo exits: Spotify mode gives Spotify back, a fetch stops.
@@ -437,14 +474,22 @@ impl App {
 
     pub fn handle(&mut self, event: Event) {
         match event {
+            // A load's own status line comes first; while emo is in use, only an error shows.
+            Event::Update(_) if self.loading() => {}
             Event::Update(status) => {
                 if status.error {
                     self.show_error(&status.text);
-                } else {
+                } else if !self.in_use() {
                     self.show_status(&status.text, status.progress, false);
                 }
             }
-            Event::UpdateClose => self.win.close(),
+            Event::UpdateReady { version, exe } => {
+                if !self.in_use() {
+                    self.hand_off(version, &exe);
+                } else if !self.loading() {
+                    self.show_done(&format!("emo {version} starts next time"));
+                }
+            }
             Event::LinkStatus {
                 request,
                 text,
