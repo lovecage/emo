@@ -484,6 +484,7 @@ const OTHER_VERSION_WORDS: &[&str] = &[
     "slowed",
     "nightcore",
     "reverb",
+    "boosted",
     "8d",
     "extended",
     "mix",
@@ -1032,6 +1033,16 @@ mod tests {
             ..track
         };
         assert_eq!(choose(&live, &found).map(|f| f.id.as_str()), Some("live"));
+        // A bass boosted upload loses even to a song 20 s longer.
+        let found = [
+            result("boosted", "Never Gonna Give You Up (Bass Boosted)", 213.0),
+            result("song", "Never Gonna Give You Up", 233.0),
+        ];
+        let track = Track {
+            seconds: Some(213.0),
+            ..rick()
+        };
+        assert_eq!(choose(&track, &found).map(|f| f.id.as_str()), Some("song"));
     }
 
     #[test]
