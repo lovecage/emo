@@ -12,6 +12,8 @@ const MAIN_PAD_Y: f32 = 24.0;
 /// The gap between the page's main blocks, and the extra space under the header.
 const GAP: f32 = 14.0;
 const HEADER_GAP: f32 = 4.0;
+/// The space between the logo and the version beside it.
+const VERSION_GAP: f32 = 8.0;
 /// Inside a panel: its padding and the gap between its rows.
 const PANEL_PAD: f32 = 18.0;
 const PANEL_GAP: f32 = 16.0;
@@ -250,6 +252,22 @@ pub fn build(app: &App, painter: &Painter, colors: &Colors, width: f32) -> Frame
     let logo_h = Style::Logo.line();
     let logo_w = painter.measure("emo", Text::new(Style::Logo), f32::MAX).0;
     b.push(None, Rect::new(left, y, logo_w, logo_h), Look::Logo, "emo");
+    // emo's version beside the logo, on its baseline.
+    let version = env!("CARGO_PKG_VERSION");
+    let version_text = Text::new(Style::Small);
+    let version_y = y + painter.baseline(Style::Logo) - painter.baseline(Style::Small);
+    b.label(
+        version,
+        Rect::new(
+            left + logo_w + VERSION_GAP,
+            version_y,
+            b.text_width(version, version_text) + 1.0,
+            Style::Small.line(),
+        ),
+        version_text,
+        colors.muted,
+    );
+    b.keyed("version");
     let tab_text = Text::new(Style::SmallBold);
     let tab_h = Style::SmallBold.line() + 2.0 * TAB_PAD_Y;
     let tab_ws = ["song", "spotify"].map(|t| painter.measure(t, tab_text, f32::MAX).0 + 2.0 * TAB_PAD_X);
@@ -277,18 +295,6 @@ pub fn build(app: &App, painter: &Painter, colors: &Colors, width: f32) -> Frame
         Tab::Song => y = b.song_tab(app, left, inner, y),
         Tab::Spotify => y = b.spotify_tab(app, left, inner, y),
     }
-
-    y += GAP;
-    let line = Style::Small.line();
-    let version = format!("emo {}", env!("CARGO_PKG_VERSION"));
-    b.label(
-        &version,
-        Rect::new(left, y, inner, line),
-        Text::new(Style::Small),
-        colors.muted,
-    );
-    b.keyed("version");
-    y += line;
 
     Frame {
         elements: b.elements,

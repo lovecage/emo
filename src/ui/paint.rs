@@ -619,6 +619,13 @@ impl Painter {
         };
     }
 
+    /// How far below a line's top its baseline sits: lines as CSS places them, the font's
+    /// height centred in the line.
+    pub fn baseline(&self, style: Style) -> f32 {
+        let size = style.size();
+        (style.line() - (self.ascent + self.descent) * size) / 2.0 + self.ascent * size
+    }
+
     /// The width and height `text` takes, within `width`.
     pub fn measure(&self, text: &str, layout: Text, width: f32) -> (f32, f32) {
         let Some(made) = self.layout(text, layout, width) else {
@@ -653,11 +660,7 @@ impl Painter {
             } else {
                 DWRITE_WORD_WRAPPING_NO_WRAP
             })?;
-            // Lines as CSS places them: the font's height centred in the line.
-            let size = style.size();
-            let line = style.line();
-            let baseline = (line - (self.ascent + self.descent) * size) / 2.0 + self.ascent * size;
-            format.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, line, baseline)?;
+            format.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, style.line(), self.baseline(style))?;
             let sign = self.dwrite.CreateEllipsisTrimmingSign(&format)?;
             self.formats.insert((style, wrap), (format, sign));
         }
