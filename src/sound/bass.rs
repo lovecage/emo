@@ -4,7 +4,7 @@
 /// The shelf's corner, in Hz.
 const BASS_FREQ: f64 = 120.0;
 /// The boost at 100%, in dB.
-pub const BASS_MAX_DB: f64 = 12.0;
+pub const BASS_MAX_DB: f64 = 24.0;
 
 /// A stereo low shelf, in transposed direct form II.
 pub struct Shelf {
