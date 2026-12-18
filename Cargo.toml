@@ -4,6 +4,7 @@ version = "0.4.2"
 description = "Slow down or speed up a song and add reverb"
 edition = "2021"
 license = "MIT"
+default-run = "emo"
 
 [lib]
 path = "src/lib.rs"
