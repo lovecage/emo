@@ -32,7 +32,7 @@ dependencies = [
 
 [[package]]
 name = "emo"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "mp3lame-encoder",
  "opus-rs",
