@@ -181,7 +181,7 @@ fn seconds(ticks: i64) -> f64 {
 
 /// A position Spotify reported at `reported`, carried forward to `now`. A report made before the
 /// last resume was made while paused, so the time counts only from the resume.
-fn carried_forward(position: f64, reported: i64, resumed: i64, now: i64) -> f64 {
+pub(super) fn carried_forward(position: f64, reported: i64, resumed: i64, now: i64) -> f64 {
     position + seconds(now - reported.max(resumed)).max(0.0)
 }
 

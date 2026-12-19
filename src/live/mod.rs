@@ -220,6 +220,16 @@ fn due(last: &mut Option<Instant>, every: Duration) -> bool {
     true
 }
 
+/// Where Spotify paused, at `at`: the position it reported after the pause, or else its last report
+/// carried forward to `at`, counted from `resumed` when that report was made during an earlier pause.
+fn paused_at(timeline: &Timeline, at: i64, resumed: i64) -> f64 {
+    if timeline.reported >= at {
+        timeline.position
+    } else {
+        media::carried_forward(timeline.position, timeline.reported, resumed, at)
+    }
+}
+
 /// Spotify paused with emo holding sound back.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Seek {
@@ -644,11 +654,7 @@ impl Worker {
                 if !fresh && since.elapsed() < REPORT_WAIT {
                     return;
                 }
-                let paused_at = if fresh {
-                    timeline.position
-                } else {
-                    timeline.position + (at - timeline.reported) as f64 / 1e7
-                };
+                let paused_at = paused_at(&timeline, at, self.resumed_at);
                 self.seek_fresh = fresh;
                 let target = (paused_at - LIVE_REWIND).max(0.0);
                 let seek = if spotify.can_seek() && spotify.seek(target) {
@@ -937,6 +943,25 @@ mod tests {
         play(&worker, &mut reader, 0.2);
         worker.reach_songs();
         assert_eq!(worker.heard, song("next"));
+    }
+
+    #[test]
+    fn a_pause_without_a_fresh_report_counts_only_the_time_played_since_the_resume() {
+        let second = 10_000_000;
+        // Spotify last reported 30 s while paused at 100 s, resumed at 104 s, paused again at 120 s
+        // and sent no report after: it paused 16 s on, at 46 s.
+        let timeline = Timeline {
+            position: 30.0,
+            end: 200.0,
+            reported: 100 * second,
+        };
+        assert_eq!(paused_at(&timeline, 120 * second, 104 * second), 46.0);
+        // A report made after the pause is where it paused.
+        let fresh = Timeline {
+            reported: 121 * second,
+            ..timeline
+        };
+        assert_eq!(paused_at(&fresh, 120 * second, 104 * second), 30.0);
     }
 
     #[test]
