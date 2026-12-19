@@ -6,10 +6,13 @@
 
 use std::collections::VecDeque;
 
+use rustfft::num_complex::Complex64;
+use rustfft::FftPlanner;
+
 /// Seconds of sound just before a cut that are looked for in the replay.
 pub const JOIN_WINDOW: f64 = 0.1;
 /// How far either side of where the seek should have put the cut the replay is searched, in seconds.
-pub const JOIN_SLACK: f64 = 0.2;
+pub const JOIN_SLACK: f64 = 0.4;
 /// Seconds of crossfade at a join.
 pub const JOIN_FADE: f64 = 0.01;
 /// A best match below this correlation isn't the same sound: the join goes by the seek's timing.
@@ -270,23 +273,20 @@ fn rms(samples: &[f32]) -> f64 {
 }
 
 /// Where in `sound[from..to]` a stretch starts that best matches `reference`, by normalized
-/// correlation, with that correlation.
+/// correlation, with that correlation. The products come from one FFT cross-correlation, so a wide
+/// search costs milliseconds while the stream is locked.
 fn best_match(reference: &[f32], sound: &[f32], from: usize, to: usize) -> Option<(usize, f64)> {
     let n = reference.len();
     if n == 0 || to <= from || to + n > sound.len() {
         return None;
     }
+    let products = correlate(reference, &sound[from..to + n - 1]);
     let energy: f64 = reference.iter().map(|&s| s as f64 * s as f64).sum();
     let mut window: f64 = sound[from..from + n].iter().map(|&s| s as f64 * s as f64).sum();
     let mut best: Option<(usize, f64)> = None;
     for start in from..to {
         if window > energy * 1e-3 {
-            let product: f64 = reference
-                .iter()
-                .zip(&sound[start..start + n])
-                .map(|(&a, &b)| a as f64 * b as f64)
-                .sum();
-            let score = product / (energy * window).sqrt();
+            let score = products[start - from] / (energy * window).sqrt();
             if best.is_none_or(|(_, top)| score > top) {
                 best = Some((start, score));
             }
@@ -294,6 +294,30 @@ fn best_match(reference: &[f32], sound: &[f32], from: usize, to: usize) -> Optio
         window += sound[start + n] as f64 * sound[start + n] as f64 - sound[start] as f64 * sound[start] as f64;
     }
     best
+}
+
+/// `products[k]`: the sum of `reference[j] * sound[k + j]`, for each `k` the reference fits at.
+fn correlate(reference: &[f32], sound: &[f32]) -> Vec<f64> {
+    let size = sound.len().next_power_of_two();
+    let mut planner = FftPlanner::<f64>::new();
+    let (forward, inverse) = (planner.plan_fft_forward(size), planner.plan_fft_inverse(size));
+    let padded = |samples: &[f32]| {
+        let mut buffer = vec![Complex64::default(); size];
+        for (value, &s) in buffer.iter_mut().zip(samples) {
+            value.re = s as f64;
+        }
+        forward.process(&mut buffer);
+        buffer
+    };
+    let mut product = padded(sound);
+    for (a, b) in product.iter_mut().zip(padded(reference)) {
+        *a *= b.conj();
+    }
+    inverse.process(&mut product);
+    product[..sound.len() - reference.len() + 1]
+        .iter()
+        .map(|c| c.re / size as f64)
+        .collect()
 }
 
 #[cfg(test)]
@@ -391,6 +415,20 @@ mod tests {
     }
 
     #[test]
+    fn finds_a_seek_that_landed_as_far_off_as_spotifys_timing_moved() {
+        // Spotify 1.3.14 replays about 0.28 s from where the timing measured before it puts the cut.
+        for landed in [0.7, 1.3] {
+            let (out, joined, cut) = pause_and_rejoin(1.0, landed, 0.0, false);
+            assert!(matches!(joined, Some(Joined::Matched(_))), "{landed}: {joined:?}");
+            assert!(
+                error(&out, cut + f(0.5)) < 1e-4,
+                "{landed}: error {}",
+                error(&out, cut + f(0.5))
+            );
+        }
+    }
+
+    #[test]
     fn a_replay_off_the_sample_grid_joins_with_a_small_step() {
         // The measured replays sat 0.3 of a sample off the grid; the crossfade covers the step.
         let (out, joined, cut) = pause_and_rejoin(1.0, 1.0, 0.3, false);
@@ -468,6 +506,30 @@ mod tests {
         stream.cut(0);
         assert!(!stream.is_flowing());
         assert!(stream.held_frames() >= f(3.0) - f(1.0));
+    }
+
+    #[test]
+    fn the_fft_search_finds_what_a_direct_search_finds() {
+        let sound: Vec<f32> = (0..f(1.2)).map(|i| music(i as f64)[0]).collect();
+        let reference = sound[f(0.5)..f(0.5) + f(JOIN_WINDOW)].to_vec();
+        let (from, to) = (f(0.1), f(1.0));
+        let n = reference.len();
+        let energy: f64 = reference.iter().map(|&s| s as f64 * s as f64).sum();
+        let direct = (from..to)
+            .map(|start| {
+                let window = &sound[start..start + n];
+                let product: f64 = reference.iter().zip(window).map(|(&a, &b)| a as f64 * b as f64).sum();
+                let power: f64 = window.iter().map(|&s| s as f64 * s as f64).sum();
+                (start, product / (energy * power).sqrt())
+            })
+            .fold(
+                (0, f64::MIN),
+                |top, (start, score)| if score > top.1 { (start, score) } else { top },
+            );
+        let (start, score) = best_match(&reference, &sound, from, to).unwrap();
+        assert_eq!(start, f(0.5));
+        assert_eq!(start, direct.0);
+        assert!((score - direct.1).abs() < 1e-9, "{score} {}", direct.1);
     }
 
     #[test]

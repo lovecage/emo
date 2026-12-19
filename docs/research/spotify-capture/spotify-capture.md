@@ -26,6 +26,7 @@ Microsoft's docs list process-loopback capture for Windows 10 build 20348 and la
   - Replay minus original was 27 and 23 dB below the sound at the best whole-sample offset, and 37 and 31 dB below after a linear-interpolation shift by that fraction.
   - The replay began 0.9401 and 0.9414 s before the pause command's sample: the seek lands within about 1.3 ms.
   - Spotify's position reported after the pause lies about 60 ms after the pause command, close to where the fade-out starts.
+- Spotify 1.3.14.3042, measured on 2026-12-19 (`e2e live 150 0.8`, five pauses on one song, emo seeking to the reported position minus 1 s): the sound before the pause command lay 0.62–0.65 s after the replay's first sound, not 0.94 s. The replay is as if the reported position lay 0.32–0.35 s after the command, about when the sound stops. The replay still matched at correlation 0.995 to 1.0. Whether the report or the seek moved wasn't measured.
 
 ## A track change through the media session
 

@@ -57,8 +57,9 @@ const LIVE_REWIND: f64 = 1.0;
 const LIVE_EDGE: f64 = 3.0;
 
 // Spotify's timings, measured (docs/research/spotify-capture).
-/// Spotify's position reported after a pause lies this far after the pause command, in seconds.
-const REPORT_LEAD: f64 = 0.06;
+/// A seek back from the position Spotify reports after a pause replays as if that position lay this
+/// far after the pause command, in seconds.
+const REPORT_LEAD: f64 = 0.33;
 /// Windows reports a pause about this long after the command, in seconds; the fade-out starts after
 /// the command, so a cut this far before the report comes before the fade.
 const PAUSE_REPORTED_AFTER: f64 = 0.3;
