@@ -783,11 +783,13 @@ impl Worker {
                     }
                 }
             }
+            // A move by the user during one of emo's pauses resumes at once: they want to hear the new
+            // spot now, and `rejoin` drops what emo held.
             Hold::Paused {
-                by_user: false,
-                seek: Seek::Done(_) | Seek::Plain,
-                ..
-            } if lead <= LIVE_LEAD_MIN => {
+                by_user: false, seek, ..
+            } if matches!(seek, Seek::Moved(_))
+                || (matches!(seek, Seek::Done(_) | Seek::Plain) && lead <= LIVE_LEAD_MIN) =>
+            {
                 if spotify.press(true) {
                     self.expect = Some((Playback::Playing, Instant::now() + COMMAND_SETTLE));
                     self.rejoin();

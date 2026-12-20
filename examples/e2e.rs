@@ -9,6 +9,7 @@
 //!   cargo run --example e2e -- [--exe <emo.exe>] retab [<seconds> [<speed>]]
 //!   cargo run --example e2e -- [--exe <emo.exe>] hold
 //!   cargo run --example e2e -- [--exe <emo.exe>] skip [<speed> [<folder for recordings>]]
+//!   cargo run --example e2e -- [--exe <emo.exe>] seekback [<speed>]
 //!   cargo run --example e2e -- [--exe <emo.exe>] cpu <file> <seconds>
 //!   cargo run --example e2e -- [--exe <emo.exe>] tree
 //!   cargo run --example e2e -- [--exe <emo.exe>] pose <file> <seconds>
@@ -70,6 +71,9 @@ const FOLLOW: Duration = Duration::from_millis(150);
 const SONG_END_FROM: f64 = 20.0;
 /// emo should play Spotify's sound from 1 s into the new song within `1 s / speed` and this of the skip.
 const SOUND_FOLLOW: f64 = 0.35;
+/// How far `seekback` moves Spotify back, in seconds, and how long it watches after.
+const SEEK_BACK: f64 = 15.0;
+const SEEK_WATCH: Duration = Duration::from_secs(8);
 
 type Result<T = ()> = std::result::Result<T, String>;
 
@@ -1316,6 +1320,87 @@ fn skip(emo: &mut Emo, args: &[String], checks: &mut Checks) -> Result {
     Ok(())
 }
 
+/// Moves Spotify `SEEK_BACK` back while emo holds it paused for its lead at `speed`, as a seek in
+/// Spotify's window does, and checks that emo drops what it holds, Spotify plays again, and emo plays
+/// on. Needs a Spotify app with a song at least `SEEK_BACK` in; a paused one is played with emo's
+/// button and paused again at the end.
+fn seekback(emo: &mut Emo, args: &[String], checks: &mut Checks) -> Result {
+    let speed: f64 = args.first().and_then(|s| s.parse().ok()).unwrap_or(0.8);
+    emo.select("tab-spotify")?;
+    let started_spotify = emo.start_spotify()?;
+    emo.set("live-speed", speed)?;
+    let session = spotify_session()?;
+    let pid = emo::live::spotify_pid().ok_or("spotify makes no sound")?;
+    let mut spotify = Recording::start(pid)?;
+    let mut heard = Recording::start(emo.child.id())?;
+    // emo's own pause: Spotify paused, the tab still playing. Then emo's rewind, within a second.
+    let paused = record_until(&mut spotify, &mut heard, Duration::from_secs(60), &|| {
+        !session_playing(&session) && emo.text("live-state") == "playing from spotify"
+    });
+    if !paused {
+        return Err("emo never paused spotify for its lead".into());
+    }
+    record_until(&mut spotify, &mut heard, Duration::from_millis(1200), &|| false);
+    let (position, _) = session_report(&session).ok_or("spotify reports no position")?;
+    if position < SEEK_BACK + 2.0 {
+        return Err(format!("spotify is only {position:.1} s into its song"));
+    }
+    let printed = emo.lines.lock().unwrap().len();
+    let started = Instant::now();
+    session
+        .TryChangePlaybackPositionAsync(((position - SEEK_BACK) * 1e7) as i64)
+        .and_then(|op| op.join())
+        .map_err(|e| e.to_string())?;
+    let (mut jump_at, mut playing_at) = (None, None);
+    while started.elapsed() < SEEK_WATCH {
+        spotify.pump();
+        heard.pump();
+        if jump_at.is_none() && emo.lines_from(printed).iter().any(|l| l.contains("\"kind\":\"jump\"")) {
+            jump_at = Some(started.elapsed());
+        }
+        if playing_at.is_none() && session_playing(&session) {
+            playing_at = Some(started.elapsed());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let shown = |t: Option<Duration>| t.map_or("never".to_string(), |t| format!("+{:.2} s", t.as_secs_f64()));
+    println!(
+        "  moved spotify from {position:.1} s back {SEEK_BACK} s during emo's pause: jump {}, spotify playing {}",
+        shown(jump_at),
+        shown(playing_at)
+    );
+    for line in emo.lines_from(printed) {
+        println!("    emo printed: {line}");
+    }
+    // emo's sound over the watch's last seconds.
+    let last = clock() - 3 * 10_000_000;
+    let from = heard.index(last).unwrap_or(heard.sound.len());
+    let tail = &heard.sound[from.min(heard.sound.len())..];
+    let share = tail.iter().filter(|s| s.abs() > SILENT).count() as f64 / tail.len().max(1) as f64;
+    println!(
+        "    emo's sound, dB each 250 ms: {}",
+        heard.levels(
+            clock() - SEEK_WATCH.as_nanos() as u64 / 100,
+            SEEK_WATCH.as_secs_f64(),
+            0.25
+        )
+    );
+    checks.check(jump_at.is_some(), "emo drops what it held");
+    checks.check(
+        playing_at.is_some_and(|t| t < Duration::from_secs(2)),
+        "spotify plays again within 2 s",
+    );
+    checks.check(
+        share > 0.5,
+        &format!("emo plays on at the end ({share:.2} of it not silence)"),
+    );
+    if started_spotify {
+        emo.invoke("live-play")?;
+        wait(|| (emo.text("live-state") == "paused in spotify").then_some(())).ok_or("spotify didn't pause")?;
+    }
+    Ok(())
+}
+
 /// Holds emo's window thread while the spotify tab plays at 1×, as a held title-bar button holds it,
 /// and checks that emo's sound keeps playing: emo blocks its window thread on the test's message
 /// (`WM_E2E_HOLD`, with `EMO_E2E` set). Needs a Spotify app with a song; a paused one is played and
@@ -1551,7 +1636,7 @@ fn main() {
         args.drain(..2);
     }
     let Some(scenario) = args.first().cloned() else {
-        eprintln!("scenarios: formats, play, link, render, live, hold, tree, pose, setup");
+        eprintln!("scenarios: formats, play, link, render, live, retab, hold, skip, seekback, cpu, tree, pose, setup");
         std::process::exit(2);
     };
     let rest = &args[1..];
@@ -1572,6 +1657,7 @@ fn main() {
             "hold" => hold(&mut emo, &mut checks),
             "retab" => retab(&mut emo, rest, &mut checks),
             "skip" => skip(&mut emo, rest, &mut checks),
+            "seekback" => seekback(&mut emo, rest, &mut checks),
             "cpu" => cpu(&mut emo, rest),
             // The spotify tab, held still for a screenshot.
             "pose-spotify" => (|| -> Result {
