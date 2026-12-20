@@ -9,7 +9,7 @@
 //!   cargo run --example e2e -- [--exe <emo.exe>] retab [<seconds> [<speed>]]
 //!   cargo run --example e2e -- [--exe <emo.exe>] hold
 //!   cargo run --example e2e -- [--exe <emo.exe>] skip [<speed> [<folder for recordings>]]
-//!   cargo run --example e2e -- [--exe <emo.exe>] seekback [<speed>]
+//!   cargo run --example e2e -- [--exe <emo.exe>] seekback [<speed> [<seconds after the pause>]]
 //!   cargo run --example e2e -- [--exe <emo.exe>] cpu <file> <seconds>
 //!   cargo run --example e2e -- [--exe <emo.exe>] tree
 //!   cargo run --example e2e -- [--exe <emo.exe>] pose <file> <seconds>
@@ -1320,12 +1320,14 @@ fn skip(emo: &mut Emo, args: &[String], checks: &mut Checks) -> Result {
     Ok(())
 }
 
-/// Moves Spotify `SEEK_BACK` back while emo holds it paused for its lead at `speed`, as a seek in
+/// Moves Spotify `SEEK_BACK` back while emo holds it paused for its lead at `speed`, `after` seconds
+/// after Spotify reports the pause (1.2 by default, past emo's rewind), as a seek in
 /// Spotify's window does, and checks that emo drops what it holds, Spotify plays again, and emo plays
 /// on. Needs a Spotify app with a song at least `SEEK_BACK` in; a paused one is played with emo's
 /// button and paused again at the end.
 fn seekback(emo: &mut Emo, args: &[String], checks: &mut Checks) -> Result {
     let speed: f64 = args.first().and_then(|s| s.parse().ok()).unwrap_or(0.8);
+    let after: f64 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(1.2);
     emo.select("tab-spotify")?;
     let started_spotify = emo.start_spotify()?;
     emo.set("live-speed", speed)?;
@@ -1340,7 +1342,7 @@ fn seekback(emo: &mut Emo, args: &[String], checks: &mut Checks) -> Result {
     if !paused {
         return Err("emo never paused spotify for its lead".into());
     }
-    record_until(&mut spotify, &mut heard, Duration::from_millis(1200), &|| false);
+    record_until(&mut spotify, &mut heard, Duration::from_secs_f64(after), &|| false);
     let (position, _) = session_report(&session).ok_or("spotify reports no position")?;
     if position < SEEK_BACK + 2.0 {
         return Err(format!("spotify is only {position:.1} s into its song"));
