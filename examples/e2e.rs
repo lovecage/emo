@@ -12,12 +12,11 @@
 //!   cargo run --example e2e -- [--exe <emo.exe>] seekback [<speed> [<seconds after the pause>]]
 //!   cargo run --example e2e -- [--exe <emo.exe>] cpu <file> <seconds>
 //!   cargo run --example e2e -- [--exe <emo.exe>] tree
-//!   cargo run --example e2e -- [--exe <emo.exe>] pose <file> <seconds>
+//!   cargo run --example e2e -- [--exe <emo.exe>] pose <file> <seconds> [play]
 //!   cargo run --example e2e -- setup <emo-setup.exe>
 //!
-//! The default exe is the debug build. A loaded song is heard until the test turns the song tab's
-//! volume down, and the volume is put back as it was at the end. `link` also fails if a file is left
-//! in `%TEMP%\emo`. `live` and `hold` need the Spotify app playing a song.
+//! The default exe is the debug build. The song tab's songs play at no volume. `link` also fails if
+//! a file is left in `%TEMP%\emo`. `live` and `hold` need the Spotify app playing a song.
 
 use std::io::BufRead;
 use std::mem::ManuallyDrop;
@@ -96,14 +95,13 @@ struct Emo {
     hwnd: HWND,
     /// The lines emo printed (Spotify mode's jumps and joins).
     lines: Arc<Mutex<Vec<String>>>,
-    /// The song tab's volume before the test, to put back.
-    volume: Option<f64>,
 }
 
 impl Emo {
-    fn start(exe: &str) -> Emo {
+    /// Starts emo; with `song`, it opens that file at once.
+    fn start(exe: &str, song: Option<&Path>) -> Emo {
         let mut child = Command::new(exe)
-            .env("EMO_E2E", "1")
+            .env("EMO_E2E", song.unwrap_or(Path::new("1")))
             .stdout(Stdio::piped())
             .spawn()
             .expect("emo starts");
@@ -129,7 +127,6 @@ impl Emo {
                 window,
                 hwnd,
                 lines,
-                volume: None,
             }
         }
     }
@@ -216,15 +213,6 @@ impl Emo {
         self.element(&self.window, "play")
             .and_then(|e| unsafe { e.CurrentName() }.ok())
             .is_some_and(|n| n == "pause")
-    }
-
-    /// Turns the song tab's volume down, once a song is in, remembering it.
-    fn quiet(&mut self) -> Result {
-        if self.volume.is_none() {
-            self.volume = Some(unsafe { self.range("volume")?.CurrentValue() }.map_err(|e| e.to_string())?);
-            self.set("volume", 0.0)?;
-        }
-        Ok(())
     }
 
     /// Opens a file through the folder button or the drop zone and Windows' open dialog. Returns
@@ -319,9 +307,6 @@ impl Emo {
     }
 
     fn close(mut self) {
-        if let Some(volume) = self.volume {
-            let _ = self.set("volume", volume);
-        }
         let _ = self.select("tab-song");
         let _ = Command::new("taskkill")
             .args(["/pid", &self.child.id().to_string()])
@@ -486,7 +471,6 @@ fn formats(emo: &mut Emo, files: &[String]) -> Result {
         match emo.open(&path)? {
             Some(error) => println!("{name:<24} error: {error}"),
             None => {
-                emo.quiet()?;
                 println!("{name:<24} ok {}", emo.text("time"));
             }
         }
@@ -496,7 +480,6 @@ fn formats(emo: &mut Emo, files: &[String]) -> Result {
 
 fn play(emo: &mut Emo, file: &str, checks: &mut Checks) -> Result {
     emo.open(&absolute(file)?)?;
-    emo.quiet()?;
     std::thread::sleep(Duration::from_millis(1500));
     let time = emo.text("time");
     checks.check(
@@ -562,7 +545,6 @@ fn link(emo: &mut Emo, urls: &[String], checks: &mut Checks) -> Result {
             std::thread::sleep(Duration::from_millis(250));
         }
         if !error {
-            emo.quiet()?;
             std::thread::sleep(Duration::from_millis(1200));
             let time = emo.text("time");
             checks.check(
@@ -592,7 +574,6 @@ fn render(emo: &mut Emo, args: &[String], checks: &mut Checks) -> Result {
     };
     let _ = std::fs::remove_file(&out);
     emo.open(&absolute(file)?)?;
-    emo.quiet()?;
     emo.invoke("play")?;
     emo.set("speed", speed.parse().map_err(|_| "speed")?)?;
     emo.set("reverb", reverb.parse().map_err(|_| "reverb")?)?;
@@ -1470,7 +1451,6 @@ fn cpu(emo: &mut Emo, args: &[String]) -> Result {
     use windows::Win32::System::Threading::GetProcessTimes;
     let seconds: f64 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(10.0);
     emo.open(&absolute(&args[0])?)?;
-    emo.quiet()?;
     emo.set("speed", 0.8)?;
     emo.set("reverb", 0.35)?;
     let busy = || -> f64 {
@@ -1649,7 +1629,12 @@ fn main() {
             &mut checks,
         )
     } else {
-        let mut emo = Emo::start(&exe);
+        // A picture's song comes in without the file dialog, which would take the keyboard.
+        let song = rest
+            .first()
+            .filter(|_| scenario == "pose")
+            .and_then(|file| absolute(file).ok());
+        let mut emo = Emo::start(&exe, song.as_deref());
         let result = match scenario.as_str() {
             "formats" => formats(&mut emo, rest),
             "play" => play(&mut emo, rest.first().map_or("", String::as_str), &mut checks),
@@ -1676,7 +1661,6 @@ fn main() {
             // The save dialog's elements, then cancelled.
             "save-dialog" => (|| -> Result {
                 emo.open(&absolute(&rest[0])?)?;
-                emo.quiet()?;
                 emo.invoke("play")?;
                 emo.invoke("export")?;
                 let dialog = wait(|| window_of(emo.child.id(), "#32770")).ok_or("no save dialog")?;
@@ -1692,12 +1676,14 @@ fn main() {
                 emo.tree();
                 Ok(())
             }
-            // A song in, slowed with reverb and paused, held still for a screenshot.
+            // A song in, slowed with reverb, for a screenshot: paused, or playing with `play`.
             "pose" => (|| -> Result {
-                emo.open(&absolute(&rest[0])?)?;
+                emo.find("play")?;
                 emo.set("speed", 0.8)?;
                 emo.set("reverb", 0.35)?;
-                emo.invoke("play")?;
+                if rest.get(2).is_none() {
+                    emo.invoke("play")?;
+                }
                 println!("posed {}", emo.hwnd.0 as isize);
                 std::thread::sleep(Duration::from_secs_f64(rest[1].parse().unwrap_or(10.0)));
                 Ok(())

@@ -74,7 +74,8 @@ impl Spectrum {
                 power[1] = power[1].max(((x - y) * 0.5).norm_sqr());
             }
             let centre = edge(band as f32 + 0.5);
-            let lift = TILT_DB * (centre / 100.0).log2().max(-1.0) + if centre < BOOSTED_BELOW { boost * BOOST_DB } else { 0.0 };
+            let lift = TILT_DB * (centre / 100.0).log2().max(-1.0)
+                + if centre < BOOSTED_BELOW { boost * BOOST_DB } else { 0.0 };
             for (ear, power) in power.iter().enumerate() {
                 let db = 10.0 * (power / full + 1e-9).log10() + lift;
                 let level = ((db + FLOOR_DB) / FLOOR_DB).clamp(0.0, 1.25);

@@ -13,6 +13,7 @@ use std::thread;
 
 use serde_json::Value;
 
+use crate::cover;
 use crate::temp::{self, Job};
 use crate::tools;
 
@@ -24,6 +25,8 @@ const BROWSER: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)";
 const MATCH_TOLERANCE: f64 = 5.0;
 /// How many YouTube Music results a Spotify match chooses from.
 const MATCH_RESULTS: &str = "1:5";
+/// A site's cover this wide and high is enough; the smallest one of these is taken.
+const ART_LEAST: u64 = 200;
 /// The error a cancelled or replaced fetch ends with.
 pub const CANCELLED: &str = "cancelled";
 
@@ -33,6 +36,8 @@ pub struct Song {
     pub artist: String,
     /// Shown under the title in place of the artist when set.
     pub note: String,
+    /// Where its cover is, for `picture`.
+    pub art: Option<String>,
 }
 
 struct Fetch {
@@ -86,6 +91,18 @@ impl Fetches {
             fetch.cancel();
         }
     }
+}
+
+/// Fetches a song's cover: a picture file.
+pub fn picture(url: &str) -> Option<Vec<u8>> {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return None;
+    }
+    let fetch = Fetch {
+        job: Job::new().ok()?,
+        cancelled: AtomicBool::new(false),
+    };
+    curl_bytes(&fetch, url, &["--max-filesize", &cover::MAX_BYTES.to_string()]).ok()
 }
 
 fn fetch_audio(fetch: &Fetch, url: &str, status: &mut dyn FnMut(&str, Option<f64>)) -> Result<(Vec<u8>, Song), String> {
@@ -154,7 +171,7 @@ fn download(fetch: &Fetch, dir: &Path, url: &str, status: &mut dyn FnMut(&str, O
             "--progress-template",
             "download:emo-progress %(progress.downloaded_bytes)s %(progress.total_bytes)s %(progress.total_bytes_estimate)s",
             "--print",
-            "after_move:emo-info %(.{title,track,artist,creator,uploader,channel,duration,filepath})j",
+            "after_move:emo-info %(.{title,track,artist,creator,uploader,channel,duration,filepath,id,extractor_key,thumbnail,thumbnails})j",
             "--",
             url,
         ],
@@ -190,7 +207,32 @@ fn song_from(info: &Value) -> Song {
             .find_map(|key| text(key))
             .unwrap_or_default(),
         note: String::new(),
+        art: art_of(info),
     }
+}
+
+/// The address of a song's cover, from yt-dlp's info.
+fn art_of(info: &Value) -> Option<String> {
+    // YouTube's own list starts with WebP, which not every Windows reads, and pictures with bars.
+    if info["extractor_key"] == "Youtube" {
+        let id = info["id"].as_str()?;
+        return Some(format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg"));
+    }
+    let side = |art: &Value| {
+        art["width"]
+            .as_u64()
+            .unwrap_or(0)
+            .min(art["height"].as_u64().unwrap_or(0))
+    };
+    info["thumbnails"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|art| side(art) >= ART_LEAST)
+        .min_by_key(|art| side(art))
+        .and_then(|art| art["url"].as_str())
+        .or(info["thumbnail"].as_str())
+        .map(str::to_string)
 }
 
 /// Runs yt-dlp in the fetch's job and hands each stdout line to `on_line`. Fails with the
@@ -265,6 +307,8 @@ struct Track {
     artist: String,
     album: String,
     seconds: Option<f64>,
+    /// Where its cover is.
+    art: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Clone, Copy)]
@@ -332,8 +376,8 @@ fn locked_track(
     }
 }
 
-/// A Spotify track page's `og:type`, `og:title`, `music:musician_description` and
-/// `music:duration` tags, and the album from `og:description` ("artists · album · Song · year").
+/// A Spotify track page's `og:type`, `og:title`, `music:musician_description`, `music:duration` and
+/// `og:image` tags, and the album from `og:description` ("artists · album · Song · year").
 fn track_from_spotify_page(page: &str) -> Result<Track, String> {
     let meta = meta_tags(page);
     match meta.get("og:type").map(String::as_str) {
@@ -353,6 +397,7 @@ fn track_from_spotify_page(page: &str) -> Result<Track, String> {
             .unwrap_or_default()
             .to_string(),
         seconds: meta.get("music:duration").and_then(|d| d.parse().ok()),
+        art: meta.get("og:image").cloned(),
     })
 }
 
@@ -374,7 +419,8 @@ fn apple_song_id(url: &str) -> Option<String> {
 }
 
 /// Apple's public lookup: `results[0]` with `kind` "song", `trackName`, `artistName`,
-/// `collectionName`, `trackTimeMillis`.
+/// `collectionName`, `trackTimeMillis`, `artworkUrl100` (a larger one is at the same address with
+/// its size).
 fn track_from_itunes(json: &str) -> Result<Track, String> {
     let data: Value = serde_json::from_str(json).map_err(|_| "couldn't read apple music's answer.")?;
     let song = &data["results"][0];
@@ -386,6 +432,9 @@ fn track_from_itunes(json: &str) -> Result<Track, String> {
         artist: song["artistName"].as_str().unwrap_or_default().into(),
         album: song["collectionName"].as_str().unwrap_or_default().into(),
         seconds: song["trackTimeMillis"].as_f64().map(|ms| ms / 1000.0),
+        art: song["artworkUrl100"]
+            .as_str()
+            .map(|url| url.replace("100x100", "300x300")),
     })
 }
 
@@ -400,7 +449,8 @@ fn deezer_track_id(url: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Deezer's public API: `type` "track", `title`, `artist.name`, `album.title`, `duration`.
+/// Deezer's public API: `type` "track", `title`, `artist.name`, `album.title`, `album.cover_medium`,
+/// `duration`.
 fn track_from_deezer(json: &str) -> Result<Track, String> {
     let data: Value = serde_json::from_str(json).map_err(|_| "couldn't read deezer's answer.")?;
     if data["type"] != "track" {
@@ -411,11 +461,16 @@ fn track_from_deezer(json: &str) -> Result<Track, String> {
         artist: data["artist"]["name"].as_str().unwrap_or_default().into(),
         album: data["album"]["title"].as_str().unwrap_or_default().into(),
         seconds: data["duration"].as_f64(),
+        art: data["album"]["cover_medium"].as_str().map(str::to_string),
     })
 }
 
-/// Fetches a page with Windows' curl, in the fetch's job.
 fn curl(fetch: &Fetch, url: &str, extra: &[&str]) -> Result<String, String> {
+    curl_bytes(fetch, url, extra).map(|page| String::from_utf8_lossy(&page).into_owned())
+}
+
+/// Fetches a page or a picture with Windows' curl, in the fetch's job.
+fn curl_bytes(fetch: &Fetch, url: &str, extra: &[&str]) -> Result<Vec<u8>, String> {
     if fetch.cancelled() {
         return Err("cancelled".into());
     }
@@ -447,7 +502,7 @@ fn curl(fetch: &Fetch, url: &str, extra: &[&str]) -> Result<String, String> {
             String::from_utf8_lossy(&output.stderr).trim()
         ));
     }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    Ok(output.stdout)
 }
 
 // Matching on YouTube Music -------------------------------------------------------------
@@ -780,6 +835,7 @@ fn matched_song(track: Track, seconds: Option<f64>) -> Song {
         title: track.title,
         artist: track.artist,
         note,
+        art: track.art,
     }
 }
 
@@ -867,6 +923,7 @@ mod tests {
             artist: "Rick Astley".into(),
             album: String::new(),
             seconds: None,
+            art: None,
         }
     }
 
@@ -878,6 +935,7 @@ mod tests {
             Track {
                 album: "Whenever You Need Somebody".into(),
                 seconds: Some(214.0),
+                art: Some("https://i.scdn.co/image/ab67616d0000b273baf89eb11ec7c657805d2da0".into()),
                 ..rick()
             }
         );
@@ -939,11 +997,12 @@ mod tests {
             None
         );
         // Apple's lookup for 1559885421 on 2026-12-14, trimmed.
-        let song = r#"{"resultCount":1,"results":[{"wrapperType":"track","kind":"song","trackName":"Never Gonna Give You Up","artistName":"Rick Astley","trackTimeMillis":213573}]}"#;
+        let song = r#"{"resultCount":1,"results":[{"wrapperType":"track","kind":"song","trackName":"Never Gonna Give You Up","artistName":"Rick Astley","trackTimeMillis":213573,"artworkUrl100":"https://is1-ssl.mzstatic.com/image/a/100x100bb.jpg"}]}"#;
         assert_eq!(
             track_from_itunes(song).unwrap(),
             Track {
                 seconds: Some(213.573),
+                art: Some("https://is1-ssl.mzstatic.com/image/a/300x300bb.jpg".into()),
                 ..rick()
             }
         );
@@ -964,11 +1023,12 @@ mod tests {
         );
         assert_eq!(deezer_track_id("https://www.deezer.com/sv/album/1321413"), None);
         // Deezer's API for track 14408104 on 2026-12-14, trimmed.
-        let track = r#"{"id":14408104,"title":"Never Gonna Give You Up","duration":211,"artist":{"id":6160,"name":"Rick Astley"},"type":"track"}"#;
+        let track = r#"{"id":14408104,"title":"Never Gonna Give You Up","duration":211,"artist":{"id":6160,"name":"Rick Astley"},"album":{"cover_medium":"https://cdn/250x250.jpg"},"type":"track"}"#;
         assert_eq!(
             track_from_deezer(track).unwrap(),
             Track {
                 seconds: Some(211.0),
+                art: Some("https://cdn/250x250.jpg".into()),
                 ..rick()
             }
         );
@@ -1003,6 +1063,7 @@ mod tests {
             artist: "Jonas Blue, RAYE".into(),
             album: "Blue".into(),
             seconds: Some(201.0),
+            art: None,
         };
         let found = parse_songs(include_str!("fixtures/ytm-search.json"));
         assert_eq!(choose(&track, &found).map(|f| f.id.as_str()), Some("FN01xrY38Zw"));
@@ -1083,6 +1144,7 @@ mod tests {
             artist: "Band".into(),
             album: String::new(),
             seconds: Some(200.0),
+            art: None,
         };
         assert_eq!(matched_song(track(), Some(203.0)).note, "Band · from youtube music");
         assert_eq!(matched_song(track(), None).note, "Band · from youtube music");
@@ -1133,7 +1195,8 @@ mod tests {
             Song {
                 title: "Song (Official Video)".into(),
                 artist: "BandVEVO".into(),
-                note: String::new()
+                note: String::new(),
+                art: None,
             }
         );
         let info: Value =
@@ -1144,9 +1207,32 @@ mod tests {
             Song {
                 title: "Song".into(),
                 artist: "Band".into(),
-                note: String::new()
+                note: String::new(),
+                art: None,
             }
         );
+    }
+
+    #[test]
+    fn finds_a_cover_in_yt_dlps_info() {
+        let art = |json: &str| art_of(&serde_json::from_str(json).unwrap());
+        assert_eq!(
+            art(r#"{"extractor_key":"Youtube","id":"abc","thumbnail":"https://i.ytimg.com/vi_webp/abc/x.webp"}"#)
+                .as_deref(),
+            Some("https://i.ytimg.com/vi/abc/mqdefault.jpg")
+        );
+        let sizes = r#"{"thumbnail":"https://x/original.jpg","thumbnails":[
+            {"url":"https://x/47.jpg","width":47,"height":47},
+            {"url":"https://x/500.jpg","width":500,"height":500},
+            {"url":"https://x/300.jpg","width":300,"height":300},
+            {"url":"https://x/original.jpg"}]}"#;
+        assert_eq!(art(sizes).as_deref(), Some("https://x/300.jpg"));
+        assert_eq!(
+            art(r#"{"thumbnail":"https://x/a.jpg"}"#).as_deref(),
+            Some("https://x/a.jpg")
+        );
+        assert_eq!(art(r#"{"thumbnail":null}"#), None);
+        assert_eq!(picture("file:///c:/x.jpg"), None);
     }
 
     #[test]

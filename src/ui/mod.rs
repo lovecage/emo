@@ -2,12 +2,18 @@
 
 mod access;
 mod app;
+mod colors;
+mod covered;
 mod dialogs;
 mod drop;
+mod gpu;
+pub mod guy;
 mod log;
 pub mod paint;
+mod stage;
+mod ticker;
 mod view;
 mod window;
 
-pub use view::Colors;
-pub use window::{colors, dark_title_bar, run};
+pub use colors::Colors;
+pub use window::{run, title_bar};

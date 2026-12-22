@@ -3,6 +3,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use windows::Foundation::TypedEventHandler;
 use windows::Media::Control::{
@@ -10,7 +11,14 @@ use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSessionManager as Manager,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status,
 };
+use windows::Storage::Streams::DataReader;
+use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 use windows::Win32::System::SystemInformation::GetSystemTimePreciseAsFileTime;
+
+/// Spotify may name a song a moment before it hands over the cover: how often and how many times
+/// it's asked.
+const COVER_EVERY: Duration = Duration::from_millis(250);
+const COVER_TRIES: usize = 12;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Playback {
@@ -46,6 +54,37 @@ impl Media {
             .filter_map(|i| sessions.GetAt(i).ok())
             .find(|s| s.SourceAppUserModelId().is_ok_and(|id| is_spotify_app(&id.to_string())))
     }
+}
+
+/// The cover of the song `title` Spotify plays, as a picture file. It waits for Spotify, so it's for
+/// a thread of its own.
+pub fn cover(title: &str) -> Option<Vec<u8>> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    }
+    let session = Media::default().find()?;
+    (0..COVER_TRIES).find_map(|i| {
+        if i > 0 {
+            std::thread::sleep(COVER_EVERY);
+        }
+        read_cover(&session, title).ok().flatten()
+    })
+}
+
+fn read_cover(session: &MediaSession, title: &str) -> windows::core::Result<Option<Vec<u8>>> {
+    let properties = session.TryGetMediaPropertiesAsync()?.join()?;
+    if properties.Title()?.to_string() != title {
+        return Ok(None);
+    }
+    let picture = properties.Thumbnail()?.OpenReadAsync()?.join()?;
+    let size = picture.Size()?;
+    if size == 0 || size > crate::cover::MAX_BYTES as u64 {
+        return Ok(None);
+    }
+    let reader = DataReader::CreateDataReader(&picture.GetInputStreamAt(0)?)?;
+    let mut bytes = vec![0; reader.LoadAsync(size as u32)?.join()? as usize];
+    reader.ReadBytes(&mut bytes)?;
+    Ok(Some(bytes))
 }
 
 /// What Spotify has announced since the worker last looked. Windows' events set these from its own

@@ -59,6 +59,7 @@ enum Command {
     /// The boost in dB.
     Bass(f64),
     Volume(f64),
+    LiveVolume(f64),
     LiveStart(Arc<Ring>, f64),
     LiveStop,
     LiveSpeed(f64),
@@ -244,6 +245,13 @@ impl Player {
         self.send(Command::Volume(level * level));
     }
 
+    /// The spotify tab's volume, on the same scale. It acts on the sound as it's played, so it's
+    /// heard at once however far behind Spotify that sound is.
+    pub fn set_live_volume(&mut self, level: f64) {
+        self.expected = (self.position(), self.playing());
+        self.send(Command::LiveVolume(level * level));
+    }
+
     /// Starts playing the spotify tab's sound from `ring`.
     pub fn live_start(&mut self, ring: Arc<Ring>, speed: f64) {
         self.expected = (self.position(), self.playing());
@@ -314,6 +322,7 @@ struct Engine {
     playing: bool,
     speed: f64,
     volume: Glide,
+    live_volume: Glide,
     reverb: f64,
     dry: Glide,
     wet: Glide,
@@ -351,6 +360,7 @@ impl Engine {
             playing: false,
             speed: 1.0,
             volume: Glide::new(1.0),
+            live_volume: Glide::new(1.0),
             reverb: 0.0,
             dry: Glide::new(dry),
             wet: Glide::new(wet),
@@ -377,7 +387,13 @@ impl Engine {
         }
         self.rate = rate;
         self.shared.rate.store(rate, Ordering::Relaxed);
-        for glide in [&mut self.volume, &mut self.dry, &mut self.wet, &mut self.bass] {
+        for glide in [
+            &mut self.volume,
+            &mut self.live_volume,
+            &mut self.dry,
+            &mut self.wet,
+            &mut self.bass,
+        ] {
             glide.set_rate(rate);
         }
         self.shelf = Shelf::new(self.shelf_db, rate);
@@ -420,7 +436,11 @@ impl Engine {
                 }
                 Command::Bass(db) => self.bass.target = db,
                 Command::Volume(gain) => self.volume.target = gain,
-                Command::LiveStart(ring, speed) => self.live = Some(Reader::new(ring, speed)),
+                Command::LiveVolume(gain) => self.live_volume.target = gain,
+                Command::LiveStart(ring, speed) => {
+                    self.live = Some(Reader::new(ring, speed));
+                    self.live_volume.value = self.live_volume.target;
+                }
                 Command::LiveStop => self.live = None,
                 Command::LiveSpeed(speed) => {
                     if let Some(live) = &mut self.live {
@@ -481,7 +501,13 @@ impl Engine {
             }
         }
         if let Some(live) = &mut self.live {
+            // The song tab's song is paused by now, so all of this is Spotify's sound.
             live.play(out, self.rate, &mut self.live_resampler);
+            for frame in out.chunks_exact_mut(2) {
+                let gain = self.live_volume.next();
+                frame[0] *= gain;
+                frame[1] *= gain;
+            }
         }
         self.boost_bass(out);
         self.mix(out);

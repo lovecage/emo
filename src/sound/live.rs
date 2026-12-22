@@ -86,6 +86,14 @@ impl Ring {
         f64::from_bits(self.played.load(Ordering::Acquire))
     }
 
+    /// Frame `index` by `write`'s count, for the window's rings; silence once it's overwritten or
+    /// before it's written.
+    pub fn frame(&self, index: i64) -> [f32; 2] {
+        let to = self.written.load(Ordering::Acquire);
+        let from = to.saturating_sub(RING_FRAMES as u64);
+        Written { ring: self, from, to }.frame(index)
+    }
+
     /// Seconds of song between what Spotify plays and what emo plays.
     pub fn behind(&self) -> f64 {
         let written = self.written.load(Ordering::Acquire) as f64;
@@ -190,6 +198,9 @@ mod tests {
         ring.write(&sound, 0.0);
         reader.play(&mut out, 48000, &mut resampler);
         assert_eq!(&out[..6], &[0.0, 0.0, 1.0, -1.0, 2.0, -2.0]);
+        // What has played can still be looked at.
+        assert_eq!(ring.frame(1), [1.0, -1.0]);
+        assert_eq!((ring.frame(-1), ring.frame(1000)), ([0.0; 2], [0.0; 2]));
         assert!((ring.behind() - 900.0 / 48000.0).abs() < 1e-9);
         // A jump drops the rest of what was written.
         ring.clear();

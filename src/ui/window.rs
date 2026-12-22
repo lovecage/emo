@@ -1,18 +1,21 @@
-//! The Win32 window (docs/window.md): its messages, the mouse and keyboard, the link box (a Windows
-//! edit control), scrolling, tooltips, the title bar's theme and display scaling. The state lives in
-//! a thread-local `Shell`; a message that arrives while it's in use (one sent back by a call made
-//! while handling another) gets Windows' default handling.
+//! The Win32 window (docs/window.md): its messages, when it draws, the mouse and keyboard, the link
+//! box (a Windows edit control), scrolling, tooltips, the title bar's colours and display scaling.
+//! The state lives in a thread-local `Shell`; a message that arrives while it's in use (one sent back
+//! by a call made while handling another) gets Windows' default handling.
 
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::time::{Duration, Instant};
 
 use windows::core::{w, BOOL, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
+use windows::Win32::Graphics::Dwm::{
+    DwmSetWindowAttribute, DWMWA_CAPTION_COLOR, DWMWA_COLOR_DEFAULT, DWMWA_USE_IMMERSIVE_DARK_MODE,
+};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, EndPaint, GetDC, InvalidateRect, ReleaseDC,
-    ScreenToClient, SelectObject, SetBkColor, SetBkMode, SetTextColor, TextOutW, UpdateWindow, CLEARTYPE_QUALITY,
+    ScreenToClient, SelectObject, SetBkColor, SetBkMode, SetTextColor, TextOutW, UpdateWindow, ANTIALIASED_QUALITY,
     CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, FW_NORMAL, HBRUSH, HFONT, OUT_DEFAULT_PRECIS, PAINTSTRUCT, TRANSPARENT,
 };
 use windows::Win32::System::DataExchange::{
@@ -21,12 +24,14 @@ use windows::Win32::System::DataExchange::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
 use windows::Win32::System::Ole::{OleInitialize, OleUninitialize, RegisterDragDrop, RevokeDragDrop, CF_UNICODETEXT};
-use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
-use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
+use windows::Win32::System::Power::{RegisterPowerSettingNotification, POWERBROADCAST_SETTING};
+use windows::Win32::System::RemoteDesktop::{WTSRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION};
+use windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
 use windows::Win32::UI::Controls::{
-    InitCommonControlsEx, EM_SETMARGINS, EM_SETSEL, ICC_STANDARD_CLASSES, ICC_WIN95_CLASSES, INITCOMMONCONTROLSEX,
-    NMHDR, NMTTDISPINFOW, TOOLTIPS_CLASSW, TTF_SUBCLASS, TTM_ADDTOOLW, TTM_NEWTOOLRECTW, TTM_POP, TTM_SETMAXTIPWIDTH,
-    TTN_GETDISPINFOW, TTS_ALWAYSTIP, TTS_NOPREFIX, TTTOOLINFOW, WM_MOUSELEAVE,
+    InitCommonControlsEx, SetWindowThemeAttribute, EM_SETMARGINS, EM_SETSEL, ICC_STANDARD_CLASSES, ICC_WIN95_CLASSES,
+    INITCOMMONCONTROLSEX, NMHDR, NMTTDISPINFOW, TOOLTIPS_CLASSW, TTF_SUBCLASS, TTM_ADDTOOLW, TTM_NEWTOOLRECTW, TTM_POP,
+    TTM_SETMAXTIPWIDTH, TTN_GETDISPINFOW, TTS_ALWAYSTIP, TTS_NOPREFIX, TTTOOLINFOW, WM_MOUSELEAVE, WTA_NONCLIENT,
+    WTA_OPTIONS, WTNCA_NODRAWCAPTION, WTNCA_NODRAWICON,
 };
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForSystem, GetDpiForWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -38,22 +43,49 @@ use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use super::app::{App, Event, SliderKey, Tab};
+use super::colors::Colors;
+use super::covered::covered;
+use super::gpu::{Gpu, Place};
 use super::paint::{Painter, Rect, Style};
-use super::view::{self, slider_fraction, Colors, Frame, Id, Look};
+use super::ticker::{self, Ticker, WM_FRAME};
+use super::view::{self, Frame, Id, Now};
 use super::{access, dialogs, drop};
+use crate::cover::Palette;
 use crate::update::Handoff;
 
-/// The window's first size and its smallest, as the old window had them.
+/// The window's first size and its smallest.
 const WIDTH: f32 = 460.0;
-const HEIGHT: f32 = 620.0;
+const HEIGHT: f32 = 660.0;
 const MIN_WIDTH: f32 = 380.0;
 const MIN_HEIGHT: f32 = 520.0;
 /// How far one notch of the mouse wheel scrolls.
 const WHEEL_STEP: f32 = 100.0;
-/// Redraws while something moves, and the spotify tab's "behind" line.
-const ANIMATION_TIMER: usize = 1;
-const ANIMATION_MS: u32 = 16;
-const LIVE_TIMER: usize = 2;
+/// The longest step from one frame to the next, in seconds: after a hitch, things go on from where
+/// they were.
+const STEP_MAX: f32 = 0.1;
+/// The window's colours turn to a new cover's in this many seconds.
+const FADE: f32 = 0.6;
+/// How often a drawing window checks whether others cover it, and a covered one whether it's still
+/// covered: while a sound plays, and else.
+const LOOK_EVERY: Duration = Duration::from_millis(400);
+const LOOK_AGAIN: Duration = Duration::from_millis(400);
+const LOOK_IDLE: Duration = Duration::from_secs(4);
+/// How often a window that shows no animations checks a playing song's time.
+const STILL_EVERY: Duration = Duration::from_millis(250);
+/// The moment of a busy bar's sweep such a window shows, in seconds.
+const STILL_TIME: f32 = 0.7;
+/// How long a done line stays.
+const DONE_FOR: Duration = Duration::from_secs(6);
+/// The timers, by their places in `Shell::timers`: the next blink while nothing else moves, the look
+/// whether the window is still covered, a still window's check, the end of a done line.
+const BLINK_TIMER: usize = 1;
+const LOOK_TIMER: usize = 2;
+const STILL_TIMER: usize = 3;
+const DONE_TIMER: usize = 4;
+/// The graphics device was lost this often in this time: Windows' own software one takes over. After
+/// twice as many, drawing waits until the time has passed.
+const LOSSES: usize = 3;
+const LOSSES_IN: Duration = Duration::from_secs(60);
 /// Another thread has news: `Event`s wait in the channel, or something was dragged.
 pub const WM_NEWS: u32 = WM_APP + 1;
 /// The link box asks for its Enter or Tab to be handled.
@@ -160,15 +192,66 @@ enum Pending {
     Export,
 }
 
+/// The window's colours on their way from one cover's to the next.
+struct Fade {
+    from: Palette,
+    to: Palette,
+    /// How far, 0 to 1.
+    part: f32,
+}
+
+impl Fade {
+    fn now(&self) -> Palette {
+        let t = self.part;
+        self.from.towards(self.to, t * t * (3.0 - 2.0 * t))
+    }
+
+    /// Moves towards `to` for `dt` seconds. Returns whether the colours changed.
+    fn step(&mut self, to: Palette, dt: f32) -> bool {
+        if to != self.to {
+            *self = Fade {
+                from: self.now(),
+                to,
+                part: 0.0,
+            };
+        }
+        let moved = self.part < 1.0;
+        self.part = (self.part + dt / FADE).min(1.0);
+        moved
+    }
+}
+
 pub struct Shell {
     pub app: App,
     pub win: Win,
     painter: Painter,
+    gpu: Option<Gpu>,
+    /// The device can't be relied on: Windows' software one draws.
+    software: bool,
+    losses: Vec<Instant>,
     colors: Colors,
+    fade: Fade,
     pub frame: Frame,
+    /// The controls have to be drawn again.
+    dirty: bool,
+    ticker: Ticker,
+    /// When the last frame was, while the ticker is on.
+    ticking: Option<Instant>,
+    /// Windows' setting for no animations is on.
+    no_animations: bool,
+    /// The session is locked or on another screen; the display is off.
+    away: bool,
+    display_off: bool,
+    /// Other windows cover this one, as of `looked`.
+    covered: bool,
+    looked: Instant,
+    /// The timers that are set, and to what.
+    timers: [Option<Duration>; 5],
     news: Receiver<Event>,
     pub dpi: u32,
     pub scroll: f32,
+    /// Where the link box's edit control is, in pixels.
+    link_at: RECT,
     /// The slider being dragged.
     dragging: Option<Id>,
     tracking_leave: bool,
@@ -179,8 +262,10 @@ pub struct Shell {
     pending: Option<Pending>,
     /// The focus to give back when the window is activated again.
     restore_focus: Option<HWND>,
-    /// A playing song's time and thumb place when last drawn.
-    last_transport: Option<(String, i64)>,
+    /// What a playing song showed when last drawn.
+    last_transport: Option<(String, i64, bool)>,
+    /// When the "behind" line was last brought up to date.
+    ticked_live: Instant,
 }
 
 impl Shell {
@@ -188,85 +273,290 @@ impl Shell {
         self.dpi as f32 / 96.0
     }
 
-    /// The client area in DIPs.
-    fn view(&self) -> (f32, f32) {
+    /// The client area in pixels.
+    fn pixels(&self) -> (u32, u32) {
         let mut rect = RECT::default();
         unsafe {
             let _ = GetClientRect(self.win.hwnd, &mut rect);
         }
-        (rect.right as f32 / self.scale(), rect.bottom as f32 / self.scale())
+        (rect.right as u32, rect.bottom as u32)
     }
 
+    /// The client area in DIPs.
+    fn view(&self) -> (f32, f32) {
+        let (w, h) = self.pixels();
+        (w as f32 / self.scale(), h as f32 / self.scale())
+    }
+
+    /// Lays the controls out afresh; they're drawn with the next frame.
     fn relayout(&mut self) {
+        self.app.link_focused = unsafe { GetFocus() } == self.win.edit;
         let (w, h) = self.view();
-        self.frame = view::build(&self.app, &self.painter, &self.colors, w);
+        self.frame = view::build(&self.app, &self.painter, &self.colors, w, h);
         self.scroll = self.scroll.clamp(0.0, (self.frame.height - h).max(0.0));
+        self.dirty = true;
         self.place_link();
     }
 
-    /// Puts the edit control inside the link box's border and padding.
-    fn place_link(&self) {
+    /// Puts the edit control inside the link box.
+    fn place_link(&mut self) {
         let Some(link) = self.frame.get(Id::Link) else { return };
-        let line = Style::Body.line();
-        let r = link.rect.offset(-self.scroll);
-        let inner = Rect::new(r.x + 13.0, r.y + (r.h - line) / 2.0, r.w - 26.0, line);
+        let inner = view::link_text(link.rect.offset(-self.scroll));
         let s = self.scale();
-        unsafe {
-            let _ = MoveWindow(
-                self.win.edit,
-                (inner.x * s).round() as i32,
-                (inner.y * s).round() as i32,
-                (inner.w * s).round() as i32,
-                (inner.h * s).round() as i32,
-                true,
-            );
+        let at = RECT {
+            left: (inner.x * s).round() as i32,
+            top: (inner.y * s).round() as i32,
+            right: (inner.right() * s).round() as i32,
+            bottom: (inner.bottom() * s).round() as i32,
+        };
+        if at != self.link_at {
+            self.link_at = at;
+            unsafe {
+                let _ = MoveWindow(
+                    self.win.edit,
+                    at.left,
+                    at.top,
+                    at.right - at.left,
+                    at.bottom - at.top,
+                    true,
+                );
+            }
         }
     }
 
+    /// Something changed: draws the window, and goes on for as long as anything moves.
     pub fn redraw(&mut self) {
+        self.app.stage.wake();
+        if self.still() {
+            self.app.stand_still();
+            self.move_colors(f32::INFINITY);
+        }
         self.relayout();
         unsafe {
             let _ = InvalidateRect(Some(self.win.hwnd), None, false);
         }
+        self.keep_going();
     }
 
-    fn paint(&mut self) {
-        self.app.link_focused = unsafe { GetFocus() } == self.win.edit;
-        self.app.update_transitions();
-        self.relayout();
-        let mut rect = RECT::default();
-        unsafe {
-            let _ = GetClientRect(self.win.hwnd, &mut rect);
-        }
-        let size = (rect.right as u32, rect.bottom as u32);
-        let (w, h) = self.view();
-        if self.painter.begin(self.win.hwnd, size, self.dpi as f32) {
-            let focus = if self.app.focus_visible { self.app.focus } else { None };
-            let time = self.app.started.elapsed().as_secs_f32();
-            view::paint(&self.frame, &self.painter, &self.colors, focus, time, self.scroll, w, h);
-            self.painter.end();
-        }
-        self.keep_animating();
+    // Drawing -------------------------------------------------------------------------------------
+
+    /// Whether the window shows a still picture: Windows' animations are off, a contrast theme is
+    /// on, or the processor would have to draw it all.
+    fn still(&self) -> bool {
+        self.no_animations || self.colors.edge.is_some() || self.gpu.as_ref().is_some_and(|gpu| gpu.software)
     }
 
-    fn keep_animating(&self) {
-        unsafe {
-            if self.app.animating() {
-                SetTimer(Some(self.win.hwnd), ANIMATION_TIMER, ANIMATION_MS, None);
-            } else {
-                let _ = KillTimer(Some(self.win.hwnd), ANIMATION_TIMER);
-            }
-            if self.app.tab == Tab::Spotify {
-                SetTimer(
-                    Some(self.win.hwnd),
-                    LIVE_TIMER,
-                    (super::app::LIVE_TICK * 1000.0) as u32,
-                    None,
-                );
-            } else {
-                let _ = KillTimer(Some(self.win.hwnd), LIVE_TIMER);
+    /// Whether anyone can see the window.
+    fn seen(&self) -> bool {
+        let hwnd = self.win.hwnd;
+        let open = unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() };
+        open && !self.away && !self.display_off && !self.covered
+    }
+
+    /// Checks whether other windows cover this one.
+    fn look(&mut self) {
+        self.covered = !self.still() && covered(self.win.hwnd);
+        self.looked = Instant::now();
+    }
+
+    /// Turns the ticker and the timers on or off, as what moves and who can see it ask for. With
+    /// nothing to draw, none of them runs and the thread sleeps.
+    fn keep_going(&mut self) {
+        let (seen, still) = (self.seen(), self.still());
+        let moving = self.app.moving() || self.fade.part < 1.0;
+        let go = seen && moving && !still;
+        if go != self.ticking.is_some() {
+            self.ticking = go.then(Instant::now);
+            self.ticker.turn(go);
+            if let Some(gpu) = self.gpu.as_mut().filter(|_| !seen) {
+                gpu.rest();
             }
         }
+        let playing = self.app.sounding();
+        let blink = Duration::from_secs_f32(self.app.stage.blink_in.max(0.1));
+        self.timer(BLINK_TIMER, (seen && !still && !moving).then_some(blink));
+        let covered = self.covered && !self.away && !self.display_off && !unsafe { IsIconic(self.win.hwnd) }.as_bool();
+        self.timer(
+            LOOK_TIMER,
+            covered.then_some(if playing { LOOK_AGAIN } else { LOOK_IDLE }),
+        );
+        self.timer(STILL_TIMER, (seen && still && playing).then_some(STILL_EVERY));
+        self.timer(DONE_TIMER, (seen && self.app.done()).then_some(DONE_FOR));
+    }
+
+    /// Sets a timer, or ends it. One already set the same way goes on.
+    fn timer(&mut self, id: usize, every: Option<Duration>) {
+        if self.timers[id] == every {
+            return;
+        }
+        self.timers[id] = every;
+        unsafe {
+            match every {
+                Some(every) => {
+                    SetTimer(Some(self.win.hwnd), id, every.as_millis() as u32, None);
+                }
+                None => {
+                    let _ = KillTimer(Some(self.win.hwnd), id);
+                }
+            }
+        }
+    }
+
+    fn timer_rang(&mut self, id: usize) {
+        match id {
+            BLINK_TIMER => {
+                self.timer(BLINK_TIMER, None);
+                self.look();
+                if self.seen() {
+                    self.app.stage.blink_now();
+                }
+                self.keep_going();
+            }
+            LOOK_TIMER => {
+                self.look();
+                if !self.covered {
+                    self.redraw();
+                }
+            }
+            STILL_TIMER => {
+                if self.transport_moved() {
+                    self.redraw();
+                }
+            }
+            DONE_TIMER => {
+                self.app.clear_done();
+                self.redraw();
+            }
+            _ => {}
+        }
+    }
+
+    /// One tick: moves everything on, and draws it.
+    fn tick(&mut self) {
+        // A tick from just before the ticker was turned off.
+        let Some(last) = self.ticking else { return };
+        if self.looked.elapsed() >= LOOK_EVERY {
+            self.look();
+            if self.covered {
+                return self.keep_going();
+            }
+        }
+        let now = Instant::now();
+        let dt = (now - last).as_secs_f32().min(STEP_MAX);
+        self.ticking = Some(now);
+        self.app.move_stage(dt);
+        let controls = [self.app.step(dt), self.move_colors(dt), self.transport_moved()];
+        if controls.contains(&true) {
+            self.relayout();
+        }
+        self.draw();
+        self.keep_going();
+    }
+
+    /// Whether a playing song's time, its place on the waveform or the "behind" line has changed.
+    fn transport_moved(&mut self) -> bool {
+        if self.app.tab == Tab::Spotify && self.ticked_live.elapsed().as_secs_f64() >= super::app::LIVE_TICK {
+            self.ticked_live = Instant::now();
+            self.app.tick_live();
+            return true;
+        }
+        let steps = self.frame.get(Id::Seek).map_or(0.0, |e| e.rect.w * self.scale());
+        let now = Some(self.app.transport(steps as f64));
+        let moved = now != self.last_transport;
+        self.last_transport = now;
+        moved
+    }
+
+    /// Turns the window's colours towards the cover's. Returns whether they changed.
+    fn move_colors(&mut self, dt: f32) -> bool {
+        let moved = self.fade.step(self.app.palette(), dt) && self.colors.edge.is_none();
+        if moved {
+            self.set_colors(Colors::of(self.fade.now()));
+        }
+        moved
+    }
+
+    fn set_colors(&mut self, colors: Colors) {
+        let old = std::mem::replace(&mut self.colors, colors);
+        if colorref(old.panel) != colorref(colors.panel) || colorref(old.text) != colorref(colors.text) {
+            unsafe {
+                let _ = DeleteObject(self.edit_brush.into());
+                self.edit_brush = CreateSolidBrush(colorref(colors.panel));
+                let _ = InvalidateRect(Some(self.win.edit), None, true);
+            }
+        }
+        if colorref(old.background) != colorref(colors.background) {
+            title_bar(self.win.hwnd, &colors);
+        }
+    }
+
+    /// Draws the window as it is now.
+    fn draw(&mut self) {
+        let size = self.pixels();
+        if size.0 == 0 || size.1 == 0 || unsafe { IsIconic(self.win.hwnd) }.as_bool() {
+            return;
+        }
+        self.losses.retain(|lost| lost.elapsed() < LOSSES_IN);
+        if self.losses.len() >= 2 * LOSSES {
+            return;
+        }
+        if self.gpu.is_none() {
+            self.gpu = Gpu::new(self.win.hwnd, &self.painter, self.software).ok();
+            self.dirty = true;
+        }
+        if self.draw_on(size).is_none() {
+            // The device is gone (a new driver, a chip that hung): made again, and drawn once more.
+            self.gpu = None;
+            self.painter.forget();
+            self.losses.push(Instant::now());
+            self.software |= self.losses.len() >= LOSSES;
+            unsafe {
+                let _ = InvalidateRect(Some(self.win.hwnd), None, false);
+            }
+        }
+    }
+
+    /// Draws on the device; `None` when it's lost, or there is none.
+    fn draw_on(&mut self, size: (u32, u32)) -> Option<()> {
+        let view = self.view();
+        let still = self.still();
+        let gpu = self.gpu.as_mut()?;
+        let (frame, colors, app, scroll) = (&self.frame, &self.colors, &self.app, self.scroll);
+        let time = if still {
+            STILL_TIME
+        } else {
+            app.started.elapsed().as_secs_f32()
+        };
+        if gpu.fit(&mut self.painter, size, self.dpi as f32).ok()? || self.dirty {
+            let now = Now {
+                app,
+                focus: app.focus.filter(|_| app.focus_visible),
+                time,
+                scroll,
+                view,
+            };
+            gpu.controls(&mut self.painter, |painter| {
+                view::paint(frame, painter, colors, &now);
+            })
+            .then_some(())?;
+            self.dirty = false;
+        }
+        let place = Place {
+            area: frame.stage.area.offset(-scroll),
+            centre: (frame.stage.centre.0, frame.stage.centre.1 - scroll),
+            ..frame.stage
+        };
+        let palette = Palette {
+            background: colors.background,
+            one: colors.one,
+            two: colors.two,
+        };
+        // A contrast theme gets its plain ground.
+        let rings = colors.edge.is_none().then_some((&app.stage, place));
+        gpu.frame(&mut self.painter, rings, palette, |painter| {
+            view::paint_middle(frame, painter, colors, app.stage.pose, time, scroll);
+        })
+        .then_some(())
     }
 
     /// A point in the client area, in DIPs, scrolled.
@@ -278,6 +568,11 @@ impl Shell {
 
     fn rect(&self, id: Id) -> Option<Rect> {
         self.frame.get(id).map(|e| e.rect)
+    }
+
+    /// The value of slider `id` under a pointer at `x`.
+    fn fraction_at(&self, id: Id, x: f32) -> Option<f64> {
+        self.frame.get(id).map(|e| e.fraction_at(x))
     }
 
     // The mouse -----------------------------------------------------------------------------------
@@ -304,10 +599,10 @@ impl Shell {
             if id.is_slider() {
                 if double {
                     self.app.reset_slider(id);
-                } else if let Some(r) = self.rect(id) {
+                } else if let Some(fraction) = self.fraction_at(id, x) {
                     self.dragging = Some(id);
                     unsafe { SetCapture(self.win.hwnd) };
-                    self.app.set_slider(id, slider_fraction(r, x), false);
+                    self.app.set_slider(id, fraction, false);
                 }
             }
         }
@@ -317,8 +612,8 @@ impl Shell {
     fn mouse_move(&mut self, lparam: LPARAM) {
         let (x, y) = self.point(lparam);
         if let Some(id) = self.dragging {
-            if let Some(r) = self.rect(id) {
-                self.app.set_slider(id, slider_fraction(r, x), false);
+            if let Some(fraction) = self.fraction_at(id, x) {
+                self.app.set_slider(id, fraction, false);
             }
             self.redraw();
             return;
@@ -343,10 +638,13 @@ impl Shell {
                 _ => {}
             }
         }
-        if hit != self.app.hover {
-            self.app.hover = hit;
+        let over = hit
+            .filter(|id| *id == Id::Seek)
+            .and_then(|id| self.fraction_at(id, x))
+            .map(|fraction| fraction as f32);
+        if (hit, over) != (self.app.hover, self.app.seek_over) {
+            (self.app.hover, self.app.seek_over) = (hit, over);
             self.update_tip(x, y);
-            self.app.update_transitions();
             self.redraw();
         }
     }
@@ -354,8 +652,8 @@ impl Shell {
     fn mouse_up(&mut self, lparam: LPARAM) {
         let (x, y) = self.point(lparam);
         if let Some(id) = self.dragging.take() {
-            if let Some(r) = self.rect(id) {
-                self.app.set_slider(id, slider_fraction(r, x), true);
+            if let Some(fraction) = self.fraction_at(id, x) {
+                self.app.set_slider(id, fraction, true);
             }
             unsafe {
                 let _ = ReleaseCapture();
@@ -379,6 +677,7 @@ impl Shell {
             Id::Load => self.app.submit_link(),
             Id::Open | Id::Drop => self.pending = Some(Pending::OpenFile),
             Id::Cancel => self.app.cancel(),
+            Id::Dismiss => self.app.dismiss(),
             Id::Play => self.app.toggle_play(),
             Id::Format => {
                 self.app.format_open = !self.app.format_open;
@@ -588,79 +887,39 @@ impl Shell {
     }
 
     fn set_theme(&mut self) {
-        self.colors = colors();
-        self.painter.set_glow(self.colors.glow);
-        unsafe {
-            let _ = DeleteObject(self.edit_brush.into());
-            self.edit_brush = CreateSolidBrush(colorref(self.colors.panel));
-        }
-        dark_title_bar(self.win.hwnd);
+        self.set_colors(Colors::contrast().unwrap_or(Colors::of(self.fade.now())));
+        self.no_animations = no_animations();
+        self.covered = false;
         self.redraw();
     }
 }
 
-/// An element's tooltip, as the page's `title` attributes gave them.
+/// An element's tooltip.
 pub fn tip(element: &view::Element) -> Option<String> {
-    match (element.id, &element.look) {
-        (Some(Id::Open), _) => Some("open a file".into()),
-        (Some(Id::Volume), _) => Some("volume (double-click to reset)".into()),
-        (Some(Id::Speed | Id::Reverb | Id::Bass | Id::LiveSpeed | Id::LiveReverb | Id::LiveBass), _) => {
+    match element.id {
+        Some(Id::Open) => Some("open a file".into()),
+        Some(Id::Volume | Id::LiveVolume) => Some("volume (double-click to reset)".into()),
+        Some(Id::Speed | Id::Reverb | Id::Bass | Id::LiveSpeed | Id::LiveReverb | Id::LiveBass) => {
             Some("double-click to reset".into())
         }
-        (None, Look::Label { text, layout, .. }) if layout.style == Style::Title => Some(text.clone()),
+        // A title may be cut short.
+        _ if matches!(element.key, "title" | "live-title") => Some(element.name.clone()),
         _ => None,
     }
 }
 
-/// The window's colours: a Windows contrast theme's when one is on, else emo's.
-pub fn colors() -> Colors {
-    let mut contrast = HIGHCONTRASTW {
-        cbSize: size_of::<HIGHCONTRASTW>() as u32,
-        ..Default::default()
-    };
-    let on = unsafe {
+/// Whether Windows is set to show no animations (Settings, Accessibility, Visual effects).
+fn no_animations() -> bool {
+    let mut shown = BOOL::from(true);
+    let read = unsafe {
         SystemParametersInfoW(
-            SPI_GETHIGHCONTRAST,
-            contrast.cbSize,
-            Some(&mut contrast as *mut _ as *mut _),
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some(&mut shown as *mut _ as *mut _),
             SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
         )
-    }
-    .is_ok()
-        && contrast.dwFlags.contains(HCF_HIGHCONTRASTON);
-    if !on {
-        return Colors::EMO;
-    }
-    let system = |index: SYS_COLOR_INDEX| {
-        let c = unsafe { windows::Win32::Graphics::Gdi::GetSysColor(index) };
-        [
-            (c & 0xFF) as f32 / 255.0,
-            ((c >> 8) & 0xFF) as f32 / 255.0,
-            ((c >> 16) & 0xFF) as f32 / 255.0,
-            1.0,
-        ]
     };
-    use windows::Win32::Graphics::Gdi::{
-        COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_HOTLIGHT, COLOR_WINDOW, COLOR_WINDOWTEXT,
-        SYS_COLOR_INDEX,
-    };
-    let (background, text, accent) = (system(COLOR_WINDOW), system(COLOR_WINDOWTEXT), system(COLOR_HIGHLIGHT));
-    Colors {
-        background,
-        panel: background,
-        line: text,
-        text,
-        muted: system(COLOR_GRAYTEXT),
-        error: system(COLOR_HOTLIGHT),
-        on_glow: system(COLOR_HIGHLIGHTTEXT),
-        focus: accent,
-        placeholder: system(COLOR_GRAYTEXT),
-        drop_hover: background,
-        halo: [0.0; 4],
-        dot: accent,
-        dot_halo: [0.0; 4],
-        glow: (accent, accent),
-    }
+    read.is_ok() && !shown.as_bool()
 }
 
 fn colorref(c: super::paint::Color) -> COLORREF {
@@ -668,28 +927,44 @@ fn colorref(c: super::paint::Color) -> COLORREF {
     COLORREF(byte(c[0]) | byte(c[1]) << 8 | byte(c[2]) << 16)
 }
 
-/// Dark title bar when Windows' apps use the dark theme, as the old window had.
-pub fn dark_title_bar(hwnd: HWND) {
-    let mut light = 1u32;
-    let mut size = size_of::<u32>() as u32;
-    let read = unsafe {
-        RegGetValueW(
-            HKEY_CURRENT_USER,
-            w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
-            w!("AppsUseLightTheme"),
-            RRF_RT_REG_DWORD,
-            None,
-            Some(&mut light as *mut _ as *mut _),
-            Some(&mut size),
-        )
+/// The title bar in the window's own ground colour (Windows 11), its buttons light on it. A contrast
+/// theme keeps its own.
+pub fn title_bar(hwnd: HWND, colors: &Colors) {
+    let own = colors.edge.is_none();
+    let dark = BOOL::from(own);
+    let ground = if own {
+        colorref(colors.background)
+    } else {
+        COLORREF(DWMWA_COLOR_DEFAULT)
     };
-    let dark = BOOL::from(read.is_ok() && light == 0);
     unsafe {
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_USE_IMMERSIVE_DARK_MODE,
             &dark as *const _ as *const _,
             size_of::<BOOL>() as u32,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_CAPTION_COLOR,
+            &ground as *const _ as *const _,
+            size_of::<COLORREF>() as u32,
+        );
+    }
+}
+
+/// Leaves the title bar's name and icon out: the window has its own logo. The taskbar keeps both.
+fn hide_caption(hwnd: HWND) {
+    let options = WTA_OPTIONS {
+        dwFlags: WTNCA_NODRAWCAPTION | WTNCA_NODRAWICON,
+        dwMask: WTNCA_NODRAWCAPTION | WTNCA_NODRAWICON,
+    };
+    unsafe {
+        let _ = SetWindowThemeAttribute(
+            hwnd,
+            WTA_NONCLIENT,
+            &options as *const _ as *const _,
+            size_of::<WTA_OPTIONS>() as u32,
         );
     }
 }
@@ -709,7 +984,7 @@ fn edit_font(dpi: u32) -> HFONT {
             DEFAULT_CHARSET,
             OUT_DEFAULT_PRECIS,
             CLIP_DEFAULT_PRECIS,
-            CLEARTYPE_QUALITY,
+            ANTIALIASED_QUALITY,
             0,
             face,
         )
@@ -865,24 +1140,41 @@ pub fn run(app_data: PathBuf, handoff: Option<Handoff>) {
             hwnd: hwnd.0 as isize,
         };
         let win = Win { hwnd, edit };
-        let colors = colors();
-        let Ok(mut painter) = Painter::new(colors.glow) else {
+        let colors = Colors::first();
+        let Ok(painter) = Painter::new() else {
             return;
         };
-        painter.prepare();
         let app = App::new(app_data, notifier, win);
         app.start_update();
-        let frame = view::build(&app, &painter, &colors, WIDTH);
+        let frame = view::build(&app, &painter, &colors, WIDTH, HEIGHT);
         SHELL.with(|s| {
             *s.borrow_mut() = Some(Shell {
                 app,
                 win,
                 painter,
+                gpu: None,
+                software: false,
+                losses: Vec::new(),
                 colors,
+                fade: Fade {
+                    from: Palette::EMO,
+                    to: Palette::EMO,
+                    part: 1.0,
+                },
                 frame,
+                dirty: true,
+                ticker: Ticker::new(hwnd),
+                ticking: None,
+                no_animations: no_animations(),
+                away: false,
+                display_off: false,
+                covered: false,
+                looked: Instant::now(),
+                timers: [None; 5],
                 news,
                 dpi,
                 scroll: 0.0,
+                link_at: RECT::default(),
                 dragging: None,
                 tracking_leave: false,
                 edit_font,
@@ -892,11 +1184,15 @@ pub fn run(app_data: PathBuf, handoff: Option<Handoff>) {
                 pending: None,
                 restore_focus: None,
                 last_transport: None,
+                ticked_live: Instant::now(),
             })
         });
         let dropper: windows::Win32::System::Ole::IDropTarget = drop::Target::new(hwnd).into();
         let _ = RegisterDragDrop(hwnd, &dropper);
-        dark_title_bar(hwnd);
+        title_bar(hwnd, &colors);
+        hide_caption(hwnd);
+        let _ = WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
+        let _ = RegisterPowerSettingNotification(hwnd.into(), &GUID_CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_WINDOW_HANDLE);
         with_shell(|shell| shell.relayout());
         match &handoff {
             Some(handoff) => {
@@ -906,8 +1202,12 @@ pub fn run(app_data: PathBuf, handoff: Option<Handoff>) {
                 close_replaced(HWND(handoff.window as _));
             }
             None => {
-                let _ = ShowWindow(hwnd, SW_SHOW);
+                let show = if super::log::on() { SW_SHOWNOACTIVATE } else { SW_SHOW };
+                let _ = ShowWindow(hwnd, show);
             }
+        }
+        if let Some(song) = super::log::song() {
+            with_shell(|shell| shell.app.open_file(song));
         }
 
         let mut message = MSG::default();
@@ -1003,6 +1303,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, 
             if message == WM_PAINT {
                 SKIPPED_PAINT.with(|p| *p.borrow_mut() = true);
             }
+            if message == WM_FRAME {
+                ticker::handled();
+            }
             if message == WM_DESTROY {
                 unsafe { PostQuitMessage(0) };
                 return LRESULT(0);
@@ -1018,14 +1321,38 @@ fn handle(shell: &mut Shell, message: u32, wparam: WPARAM, lparam: LPARAM) -> Op
     match message {
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
-            unsafe { BeginPaint(hwnd, &mut ps) };
-            shell.paint();
             unsafe {
+                BeginPaint(hwnd, &mut ps);
                 let _ = EndPaint(hwnd, &ps);
             }
+            shell.draw();
+            shell.keep_going();
+        }
+        WM_FRAME => {
+            shell.tick();
+            ticker::handled();
         }
         WM_ERASEBKGND => return Some(LRESULT(1)),
-        WM_SIZE => shell.redraw(),
+        // Minimized: everything stops.
+        WM_SIZE if wparam.0 as u32 == SIZE_MINIMIZED => shell.keep_going(),
+        WM_SIZE | WM_DISPLAYCHANGE => shell.redraw(),
+        WM_WTSSESSION_CHANGE => {
+            shell.away = matches!(
+                wparam.0 as u32,
+                WTS_SESSION_LOCK | WTS_CONSOLE_DISCONNECT | WTS_REMOTE_DISCONNECT
+            );
+            shell.redraw();
+        }
+        WM_POWERBROADCAST => {
+            if wparam.0 as u32 == PBT_POWERSETTINGCHANGE {
+                let change = unsafe { &*(lparam.0 as *const POWERBROADCAST_SETTING) };
+                if change.PowerSetting == GUID_CONSOLE_DISPLAY_STATE {
+                    shell.display_off = change.Data[0] == 0;
+                    shell.redraw();
+                }
+            }
+            return Some(LRESULT(1));
+        }
         WM_DPICHANGED => {
             let suggested = unsafe { &*(lparam.0 as *const RECT) };
             unsafe {
@@ -1046,29 +1373,12 @@ fn handle(shell: &mut Shell, message: u32, wparam: WPARAM, lparam: LPARAM) -> Op
             let (w, h) = outer_size(MIN_WIDTH, MIN_HEIGHT, shell.dpi);
             info.ptMinTrackSize = POINT { x: w, y: h };
         }
-        WM_TIMER => {
-            if wparam.0 == LIVE_TIMER {
-                shell.app.tick_live();
-                shell.redraw();
-            } else if shell.app.moving() {
-                shell.redraw();
-            } else {
-                // A playing song: drawn again once its thumb has moved a quarter of a pixel or its
-                // time has changed.
-                let steps = shell.frame.get(Id::Seek).map_or(0.0, |e| e.rect.w as f64) * shell.scale() as f64 * 4.0;
-                let now = shell.app.transport(steps);
-                if shell.last_transport.as_ref() != Some(&now) {
-                    shell.last_transport = Some(now);
-                    shell.redraw();
-                } else {
-                    shell.keep_animating();
-                }
-            }
-        }
+        WM_TIMER => shell.timer_rang(wparam.0),
         WM_NEWS => shell.news(),
         WM_MOUSEMOVE => shell.mouse_move(lparam),
         WM_MOUSELEAVE => {
             shell.tracking_leave = false;
+            shell.app.seek_over = None;
             if shell.app.hover.take().is_some() {
                 shell.redraw();
             }
@@ -1226,7 +1536,7 @@ unsafe extern "system" fn link_proc(
 /// Draws the placeholder in the empty link box, in the muted colour.
 fn placeholder(hwnd: HWND) {
     let text = PLACEHOLDER.with(|p| *p.borrow());
-    let muted = with_shell(|s| s.colors.placeholder).unwrap_or(Colors::EMO.placeholder);
+    let muted = with_shell(|s| s.colors.placeholder).unwrap_or(Colors::first().placeholder);
     unsafe {
         let dc = GetDC(Some(hwnd));
         let font = HFONT(SendMessageW(hwnd, WM_GETFONT, None, None).0 as _);

@@ -8,6 +8,7 @@ mod media;
 mod mixer;
 mod ring;
 
+pub use media::cover;
 pub use mixer::{guard, GUARD_FLAG};
 
 use std::collections::VecDeque;

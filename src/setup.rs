@@ -36,7 +36,7 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::ui::paint::{Align, Paint, Painter, Rect, Style, Text};
-use crate::ui::Colors;
+use crate::ui::{guy, Colors};
 
 /// emo's entry in Windows' installed apps.
 pub const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\emo";
@@ -57,14 +57,27 @@ const DELETE_TRIES: u32 = 20;
 /// The window's size and spacing.
 const WIDTH: f32 = 400.0;
 const PAD: f32 = 24.0;
-const GAP: f32 = 14.0;
-const BUTTON_H: f32 = 40.0;
-const BUTTON_PAD_X: f32 = 16.0;
+const GAP: f32 = 16.0;
+/// The picture at the top: him and his rings, the size they're drawn at and where their middle is.
+const PICTURE: f32 = 214.0;
+const PICTURE_UNIT: f32 = 0.6;
+const PICTURE_MIDDLE: f32 = 112.0;
+const BUTTON_H: f32 = 44.0;
+const BUTTON_GAP: f32 = 8.0;
+/// The main button's share of the row when there are two.
+const PRIMARY_SHARE: f32 = 0.62;
 const BOX: f32 = 16.0;
 const BOX_RADIUS: f32 = 4.0;
 const BOX_GAP: f32 = 10.0;
-const RADIUS: f32 = 10.0;
+const RADIUS: f32 = 12.0;
 const FOCUS_GAP: f32 = 2.0;
+
+/// How the words are laid out.
+const MESSAGE: Text = Text {
+    align: Align::Center,
+    wrap: true,
+    ..Text::new(Style::Body)
+};
 
 const ID_PRIMARY: i32 = 1;
 const ID_SECONDARY: i32 = 2;
@@ -234,12 +247,10 @@ fn run(mode: Mode, exe: &'static [u8]) {
             None,
         )
         .unwrap_or_default();
-        let colors = crate::ui::colors();
-        let (Ok(mut page), Ok(mut controls)) = (Painter::new(colors.glow), Painter::new(colors.glow)) else {
+        let colors = Colors::first();
+        let (Ok(page), Ok(controls)) = (Painter::new(), Painter::new()) else {
             return;
         };
-        page.prepare();
-        controls.prepare();
         let mut setup = Setup {
             mode,
             step: Step::Ask,
@@ -257,7 +268,7 @@ fn run(mode: Mode, exe: &'static [u8]) {
         };
         setup.show(Step::Ask, String::new());
         SETUP.with(|s| *s.borrow_mut() = Some(setup));
-        crate::ui::dark_title_bar(hwnd);
+        crate::ui::title_bar(hwnd, &colors);
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(primary));
         let mut message = MSG::default();
@@ -356,11 +367,7 @@ impl Setup {
     fn layout(&mut self) {
         let s = self.scale();
         let inner = WIDTH - 2.0 * PAD;
-        let text = Text {
-            wrap: true,
-            ..Text::new(Style::Body)
-        };
-        let message_h = self.page.measure(&self.message, text, inner).1;
+        let message_h = self.page.measure(&self.message, MESSAGE, inner).1;
         let place = |hwnd: HWND, r: Rect| unsafe {
             let _ = MoveWindow(
                 hwnd,
@@ -371,26 +378,32 @@ impl Setup {
                 true,
             );
         };
-        let top = PAD + Style::Logo.line() + GAP;
+        let top = PICTURE + Style::Logo.line() + GAP / 2.0;
         place(self.text, Rect::new(PAD, top, inner, message_h));
         unsafe {
             let _ = InvalidateRect(Some(self.text), None, false);
         }
         let mut y = top + message_h + GAP;
         if shown(self.check) {
-            place(self.check, Rect::new(PAD, y, inner, Style::Body.line() + 4.0));
-            y += Style::Body.line() + 4.0 + GAP;
+            let (label, h) = (text_of(self.check), Style::Body.line() + 4.0);
+            let w = BOX + BOX_GAP + self.page.measure(&label, Text::new(Style::Body), f32::MAX).0 + 4.0;
+            place(self.check, Rect::new((WIDTH - w) / 2.0, y, w, h));
+            y += h + GAP;
         }
-        let width = |label: &str| self.page.measure(label, Text::new(Style::BodyBold), f32::MAX).0 + 2.0 * BUTTON_PAD_X;
-        let mut right = PAD + inner;
-        for button in [self.primary, self.secondary] {
-            if shown(button) {
-                let w = width(&text_of(button));
-                place(button, Rect::new(right - w, y, w, BUTTON_H));
-                right -= w + 8.0;
-            }
+        let (primary, secondary) = (shown(self.primary), shown(self.secondary));
+        let first = if primary && secondary {
+            (inner - BUTTON_GAP) * PRIMARY_SHARE
+        } else {
+            inner
+        };
+        if primary {
+            place(self.primary, Rect::new(PAD + inner - first, y, first, BUTTON_H));
         }
-        y += BUTTON_H + PAD;
+        if secondary {
+            let w = if primary { inner - BUTTON_GAP - first } else { inner };
+            place(self.secondary, Rect::new(PAD, y, w, BUTTON_H));
+        }
+        y += if primary || secondary { BUTTON_H + PAD } else { GAP };
         let style = WINDOW_STYLE(unsafe { GetWindowLongW(self.hwnd, GWL_STYLE) } as u32);
         let (w, h) = outer(WIDTH, y, self.dpi, style);
         unsafe {
@@ -412,12 +425,13 @@ impl Setup {
         }
         let c = self.colors;
         self.page.clear(c.background);
+        guy::still(&self.page, (WIDTH / 2.0, PICTURE_MIDDLE), PICTURE_UNIT, &c);
         let logo_w = self.page.measure("emo", Text::new(Style::Logo), f32::MAX).0;
         self.page.text(
             "emo",
-            Rect::new(PAD, PAD, logo_w, Style::Logo.line()),
+            Rect::new((WIDTH - logo_w) / 2.0, PICTURE, logo_w, Style::Logo.line()),
             Text::new(Style::Logo),
-            Paint::Glow,
+            c.glow(),
         );
         self.page.end();
     }
@@ -431,14 +445,14 @@ impl Setup {
         if !self.controls.begin_dc(draw.hDC, rect, self.dpi as f32) {
             return;
         }
-        let text = Text {
-            wrap: true,
-            ..Text::new(Style::Body)
-        };
         let color = if self.step == Step::Failed { c.error } else { c.text };
         self.controls.clear(c.background);
-        self.controls
-            .text(&self.message, Rect::new(0.0, 0.0, w, 400.0), text, Paint::Solid(color));
+        self.controls.text(
+            &self.message,
+            Rect::new(0.0, 0.0, w, 400.0),
+            MESSAGE,
+            Paint::Solid(color),
+        );
         self.controls.end();
     }
 
@@ -467,19 +481,19 @@ impl Setup {
             let ticked = unsafe { SendMessageW(hwnd, BM_GETCHECK, None, None) }.0 == 1;
             let box_ = Rect::new(1.0, (r.h - BOX) / 2.0, BOX, BOX);
             if ticked {
-                p.fill(box_, BOX_RADIUS, Paint::Glow);
+                p.fill(box_, BOX_RADIUS, c.raised(0.0));
                 let (x, y) = (box_.x, box_.y);
                 p.line((x + 4.0, y + 8.5), (x + 7.0, y + 11.5), c.on_glow, 1.8);
                 p.line((x + 7.0, y + 11.5), (x + 12.5, y + 5.0), c.on_glow, 1.8);
             } else {
                 p.fill(box_, BOX_RADIUS, Paint::Solid(c.panel));
-                let edge = if state.contains(CDIS_HOT) { c.focus } else { c.line };
-                p.border(box_, BOX_RADIUS, edge, false);
+                let edge = if state.contains(CDIS_HOT) { c.one } else { c.muted };
+                p.border(box_, BOX_RADIUS, edge);
             }
             let text_r = Rect::new(BOX + BOX_GAP, (r.h - line) / 2.0, r.w - BOX - BOX_GAP, line);
             p.text(&label, text_r, Text::new(Style::Body), Paint::Solid(c.text));
             if focused {
-                p.border(box_.inset(-FOCUS_GAP), BOX_RADIUS + FOCUS_GAP, c.glow.0, false);
+                p.border(box_.inset(-FOCUS_GAP), BOX_RADIUS + FOCUS_GAP, c.one);
             }
         } else {
             let main = hwnd == self.primary;
@@ -493,15 +507,17 @@ impl Setup {
             };
             let body = r.inset(FOCUS_GAP + 1.0);
             if main {
-                p.fill_faded(body, RADIUS, Paint::Glow, opacity);
+                p.fill_faded(body, RADIUS, c.raised(state.contains(CDIS_HOT) as u8 as f32), opacity);
             } else {
-                p.fill_faded(body, RADIUS, Paint::Solid(c.panel), opacity);
-                p.border(
-                    body,
-                    RADIUS,
-                    if state.contains(CDIS_HOT) { c.focus } else { c.line },
-                    false,
-                );
+                let ground = if state.contains(CDIS_HOT) {
+                    c.button_lit
+                } else {
+                    c.panel
+                };
+                p.fill_faded(body, RADIUS, Paint::Solid(ground), opacity);
+                if let Some(edge) = c.edge {
+                    p.border(body, RADIUS, edge);
+                }
             }
             let text = Text {
                 align: Align::Center,
@@ -516,7 +532,7 @@ impl Setup {
                 opacity,
             );
             if focused {
-                p.border(r.inset(0.5), RADIUS + FOCUS_GAP, c.glow.0, false);
+                p.border(r.inset(0.5), RADIUS + FOCUS_GAP, c.one);
             }
         }
         self.controls.end();

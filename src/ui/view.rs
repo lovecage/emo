@@ -1,118 +1,118 @@
-//! The window's layout and look: every element's place, from the window's width and the app's
-//! state, and how each is drawn. The sizes are the old page's CSS (docs/window.md). One list of
-//! elements serves drawing, the mouse, the keyboard and UI Automation.
+//! The window's layout and look: every element's place, from the window's size and the app's state,
+//! and how each is drawn (docs/window.md). One list of elements serves drawing, the mouse, the
+//! keyboard and UI Automation.
 
-use super::app::{App, Bar, LiveView, StatusKind, Tab};
-use super::paint::{rgb, rgba, Align, Color, Icon, Paint, Painter, Rect, Style, Text};
+use super::app::{App, LiveView, Status, StatusKind, Tab};
+use super::colors::Colors;
+use super::gpu::Place;
+use super::paint::{mix, Align, Color, Icon, Paint, Painter, Rect, Style, Text};
 
-/// The widest the content gets, and its padding inside the window.
-const MAIN_MAX: f32 = 440.0;
-const MAIN_PAD_X: f32 = 22.0;
-const MAIN_PAD_Y: f32 = 24.0;
-/// The gap between the page's main blocks, and the extra space under the header.
-const GAP: f32 = 14.0;
-const HEADER_GAP: f32 = 4.0;
-/// The space between the logo and the version beside it.
-const VERSION_GAP: f32 = 8.0;
-/// Inside a panel: its padding and the gap between its rows.
-const PANEL_PAD: f32 = 18.0;
-const PANEL_GAP: f32 = 16.0;
-const PANEL_RADIUS: f32 = 14.0;
-/// Buttons and boxes.
-const BOX_RADIUS: f32 = 10.0;
-const BOX_PAD_X: f32 = 12.0;
-const BOX_PAD_Y: f32 = 10.0;
-const BUTTON_PAD_X: f32 = 16.0;
-const ICON_BUTTON: f32 = 42.0;
-const ICON: f32 = 18.0;
-const ICON_STROKE: f32 = 1.8;
-const DROP_PAD_Y: f32 = 120.0;
-const DROP_RADIUS: f32 = 12.0;
-/// The tabs: their pill's padding and each tab's.
+/// The space beside the content, and the widest it gets.
+const SIDE: f32 = 22.0;
+const CONTENT_MAX: f32 = 416.0;
+/// The space under the last row.
+const BOTTOM: f32 = 20.0;
+/// The header's middle line, and the tabs in it.
+const HEADER_MIDDLE: f32 = 32.0;
+const VERSION_GAP: f32 = 6.0;
+const TABS_HEIGHT: f32 = 34.0;
 const TABS_PAD: f32 = 3.0;
-const TAB_PAD_X: f32 = 16.0;
-const TAB_PAD_Y: f32 = 6.0;
-/// Sliders: the input's height, the track's, the thumb's and its halo's.
-const SLIDER_HEIGHT: f32 = 20.0;
-const TRACK: f32 = 4.0;
-const THUMB: f32 = 14.0;
-const HALO: f32 = 4.0;
-const SLIDER_ROW_GAP: f32 = 4.0;
-const VOLUME_WIDTH: f32 = 76.0;
-const VOLUME_GAP: f32 = 6.0;
-/// The round play button and its icon.
-const PLAY: f32 = 44.0;
-const PLAY_ICON: f32 = 22.0;
-const TRANSPORT_GAP: f32 = 12.0;
-/// Progress bars.
-const BAR: f32 = 3.0;
-const BAR_RADIUS: f32 = 2.0;
-/// The busy bar's moving part: its share of the bar, and the time one sweep takes.
-const BUSY_SHARE: f32 = 0.3;
-pub const BUSY_SWEEP: f32 = 1.2;
-const STATUS_GAP: f32 = 6.0;
-const STATUS_ROW_GAP: f32 = 12.0;
-/// The spotify tab's waiting message and its dot.
-const WAITING_PAD_Y: f32 = 40.0;
-const WAITING_GAP: f32 = 6.0;
+const TAB_PAD_X: f32 = 14.0;
+/// The rings' part of the window: where it starts, the least height it gets, and the space it
+/// takes over the names while it sinks away.
+const STAGE_TOP: f32 = 26.0;
+const STAGE_MIN: f32 = 110.0;
+const STAGE_SINK: f32 = 12.0;
+const STAGE_GAP: f32 = 22.0;
+/// The size the rings are drawn for, their middle's place in it, and the scales they stay between.
+const STAGE_WIDTH: f32 = 460.0;
+const STAGE_HEIGHT: f32 = 302.0;
+const STAGE_MIDDLE: f32 = 0.56;
+const STAGE_SCALE: (f32, f32) = (0.4, 2.6);
+/// Him, in the rings' units, and the ring that closes around him while something loads.
+const GUY: f32 = 192.0;
+const LOADING_RADIUS: f32 = 88.0;
+const LOADING_WIDTH: f32 = 5.0;
+/// While a load says nothing of how far it is, this share of the ring goes around in this time.
+const BUSY_SHARE: f32 = 0.24;
+const BUSY_TURN: f32 = 1.4;
+/// The rows under the rings and the gaps between them.
+const NAMES: f32 = 48.0;
+const NAMES_GAP: f32 = 16.0;
+const TRANSPORT: f32 = 52.0;
+const TRANSPORT_GAP: f32 = 16.0;
+const CARD: f32 = 50.0;
+const CARD_GAP: f32 = 8.0;
+const BAR_GAP: f32 = 10.0;
+const BAR: f32 = 40.0;
+/// The cover, and the names beside it.
+const COVER_RADIUS: f32 = 10.0;
+const COVER_GAP: f32 = 14.0;
+/// The volume at the end of the names.
+const VOLUME: f32 = 70.0;
+const VOLUME_HEIGHT: f32 = 20.0;
+const SPEAKER: f32 = 17.0;
+const VOLUME_GAP: f32 = 8.0;
+/// The waveform: its height, and each bar's step and width.
+const WAVE: f32 = 34.0;
+const WAVE_STEP: f32 = 4.0;
+const WAVE_BAR: f32 = 2.4;
+const WAVE_LEAST: f32 = 2.5;
+/// Cards: their corner, their padding, and the slider in them.
+const CARD_RADIUS: f32 = 13.0;
+const CARD_PAD: f32 = 14.0;
+const CARD_TEXT: f32 = 8.0;
+const TRACK: f32 = 5.0;
+const TRACK_BOTTOM: f32 = 11.0;
+const THUMB: f32 = 6.5;
+const THUMB_LIT: f32 = 7.5;
+const HALO: f32 = 12.0;
+/// How far a slider's own area reaches up from a card's bottom.
+const GRAB: f32 = 27.0;
+const SMALL_TRACK: f32 = 4.0;
+const SMALL_THUMB: f32 = 6.0;
+/// The bottom row: the folder button, and the export button with its format.
+const BOX_RADIUS: f32 = 12.0;
+const FOLDER: f32 = 40.0;
+const EXPORT: f32 = 80.0;
+const FORMAT: f32 = 68.0;
+const ICON: f32 = 18.0;
+const ICON_STROKE: f32 = 1.7;
+/// The link box's text inset and its arrow button's inset.
+const LINK_PAD: f32 = 14.0;
+const ARROW_INSET: f32 = 5.0;
+const ARROW: f32 = 15.0;
+/// The format menu, over its button.
+const MENU_ROW: f32 = 32.0;
+const MENU_PAD: f32 = 4.0;
+/// With no song in: the link box, and the words from the rings down to it.
+const LINK_TALL: f32 = 44.0;
+const HEADLINE_GAP: f32 = 26.0;
+const OPEN_GAP: f32 = 7.0;
+const EMPTY_BOTTOM: f32 = 224.0;
+const EMPTY_REACH: f32 = 14.0;
+/// The status line over the rings' lower edge.
+const PILL_PAD: (f32, f32) = (14.0, 9.0);
+const PILL_GAP: f32 = 10.0;
+const PILL_BAR: f32 = 3.0;
+const PILL_WORD_GAP: f32 = 12.0;
+/// The time one sweep of its busy bar takes, and the moving part's share of it.
+const SWEEP: f32 = 1.2;
+const SWEEP_SHARE: f32 = 0.3;
+/// The spotify tab: the state over the names, the bar of the sound held back, the note's gap.
+const STATE_GAP: f32 = 6.0;
 const DOT: f32 = 8.0;
 const DOT_HALO: f32 = 4.0;
-const LIVE_GAP: f32 = 8.0;
-/// The format select: its text's inset, and its arrow's size, stroke and inset from the right.
-const SELECT_PAD_X: f32 = 14.0;
-const SELECT_ARROW_W: f32 = 8.0;
-const SELECT_ARROW_H: f32 = 4.5;
-const SELECT_ARROW_STROKE: f32 = 1.8;
-const SELECT_ARROW_RIGHT: f32 = 4.5;
-/// The format menu's rows.
-const MENU_ROW: f32 = 28.0;
+const DOT_GAP: f32 = 8.0;
+const BEHIND_BAR: f32 = 4.0;
+const NOTE_GAP: f32 = 12.0;
 /// The keyboard focus ring: its width and its gap from the element.
 const FOCUS_RING: f32 = 2.0;
 const FOCUS_GAP: f32 = 2.0;
 /// The scroll bar drawn when the content is taller than the window.
 const SCROLLBAR: f32 = 4.0;
 
-/// The window's colours: emo's own, or the contrast theme's.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Colors {
-    pub background: Color,
-    pub panel: Color,
-    pub line: Color,
-    pub text: Color,
-    pub muted: Color,
-    pub error: Color,
-    /// Text and icons on the gradient.
-    pub on_glow: Color,
-    /// A focused or hovered box's border.
-    pub focus: Color,
-    /// The link box's placeholder, Chromium's colour for one.
-    pub placeholder: Color,
-    pub drop_hover: Color,
-    pub halo: Color,
-    pub dot: Color,
-    pub dot_halo: Color,
-    /// The gradient's two ends.
-    pub glow: (Color, Color),
-}
-
-impl Colors {
-    pub const EMO: Colors = Colors {
-        background: rgb(0x121016),
-        panel: rgb(0x1b1720),
-        line: rgb(0x2b2532),
-        text: rgb(0xece8f1),
-        muted: rgb(0x8f879a),
-        error: rgb(0xfda4af),
-        on_glow: rgb(0x1a1320),
-        focus: rgb(0x6d5a86),
-        placeholder: rgb(0x757575),
-        drop_hover: rgb(0x18141d),
-        halo: rgba(0xc4b5fd, 0.15),
-        dot: rgb(0xf0abfc),
-        dot_halo: rgba(0xf0abfc, 0.15),
-        glow: (rgb(0xc4b5fd), rgb(0xf0abfc)),
-    };
-}
+const NOTE: &str = "spotify is turned down in the volume mixer while emo plays it. spotify's own volume slider still counts, but it's heard only once emo catches up. the song tab turns spotify back up.";
 
 /// The elements a click, a key or a screen reader can reach.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -124,6 +124,7 @@ pub enum Id {
     Open,
     Drop,
     Cancel,
+    Dismiss,
     Volume,
     Play,
     Seek,
@@ -134,6 +135,7 @@ pub enum Id {
     FormatMp3,
     FormatWav,
     Export,
+    LiveVolume,
     LivePlay,
     LiveSpeed,
     LiveReverb,
@@ -143,13 +145,21 @@ pub enum Id {
 impl Id {
     /// Elements that take keyboard focus, in Tab order.
     pub fn focusable(self) -> bool {
-        !matches!(self, Id::Drop | Id::FormatMp3 | Id::FormatWav)
+        !matches!(self, Id::FormatMp3 | Id::FormatWav)
     }
 
     pub fn is_slider(self) -> bool {
         matches!(
             self,
-            Id::Volume | Id::Seek | Id::Speed | Id::Reverb | Id::Bass | Id::LiveSpeed | Id::LiveReverb | Id::LiveBass
+            Id::Volume
+                | Id::Seek
+                | Id::Speed
+                | Id::Reverb
+                | Id::Bass
+                | Id::LiveVolume
+                | Id::LiveSpeed
+                | Id::LiveReverb
+                | Id::LiveBass
         )
     }
 }
@@ -162,36 +172,49 @@ pub enum Look {
         label: &'static str,
         selected: bool,
     },
-    LinkBox {
-        focused: bool,
+    LinkBox,
+    /// The link box's arrow; `raised` on the gradient while no song is in.
+    Arrow {
+        raised: bool,
     },
-    GlowButton {
-        label: &'static str,
-        enabled: bool,
-    },
-    FolderButton,
-    /// `lit`: how far the hover highlight has faded in, 0 to 1.
-    Drop {
-        lit: f32,
-    },
+    Folder,
+    /// Decoration under other elements.
+    Card,
+    Cover,
     Label {
         text: String,
         layout: Text,
         color: Color,
     },
-    TextButton {
+    /// Underlined words to press.
+    Words {
         label: &'static str,
+        style: Style,
     },
     Bar(Bar),
-    Panel,
     Speaker,
+    /// A card's slider; `tick`: where it stands for nothing changed.
     Slider {
         fraction: f32,
+        tick: Option<f32>,
+    },
+    SmallSlider {
+        fraction: f32,
+    },
+    /// The song's waveform; `over`: where the pointer is on it.
+    Wave {
+        fraction: f32,
+        over: Option<f32>,
     },
     Play {
         playing: bool,
     },
-    Select {
+    /// The export button and the format beside it, on one ground.
+    Split,
+    Export {
+        enabled: bool,
+    },
+    Format {
         label: &'static str,
     },
     Menu,
@@ -204,6 +227,14 @@ pub enum Look {
     },
 }
 
+/// How far something is.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Bar {
+    Fill(f32),
+    /// Working, with no measure of how far.
+    Busy,
+}
+
 #[derive(Clone, Debug)]
 pub struct Element {
     pub id: Option<Id>,
@@ -211,14 +242,36 @@ pub struct Element {
     pub look: Look,
     /// What a screen reader calls it; empty for decoration.
     pub name: String,
-    /// A text's id for UI Automation: the old page's element id.
+    /// A text's id for UI Automation.
     pub key: &'static str,
+}
+
+impl Element {
+    /// A slider's travel: where its lowest value sits, and the length to its highest.
+    fn travel(&self) -> (f32, f32) {
+        let inset = match self.look {
+            Look::Slider { .. } => CARD_PAD + THUMB,
+            Look::SmallSlider { .. } => SMALL_THUMB,
+            _ => 0.0,
+        };
+        (self.rect.x + inset, (self.rect.w - 2.0 * inset).max(1.0))
+    }
+
+    /// The value under a pointer at `x`, as a share of the slider's range.
+    pub fn fraction_at(&self, x: f32) -> f64 {
+        let (start, length) = self.travel();
+        ((x - start) / length).clamp(0.0, 1.0) as f64
+    }
 }
 
 pub struct Frame {
     pub elements: Vec<Element>,
     /// The content's full height; more than the window's when it scrolls.
     pub height: f32,
+    /// Where the rings go, unscrolled.
+    pub stage: Place,
+    /// The ring around him while something loads with no song in.
+    pub loading: Option<Bar>,
 }
 
 impl Frame {
@@ -236,76 +289,79 @@ impl Frame {
     }
 }
 
-/// Builds the frame for a window `width` wide.
-pub fn build(app: &App, painter: &Painter, colors: &Colors, width: f32) -> Frame {
+/// Builds the frame for a window of `width` by `height`.
+pub fn build(app: &App, painter: &Painter, colors: &Colors, width: f32, height: f32) -> Frame {
+    let w = (width - 2.0 * SIDE).clamp(0.0, CONTENT_MAX);
     let mut b = Builder {
         elements: Vec::new(),
         painter,
-        colors,
+        c: *colors,
+        x: (width - w) / 2.0,
+        w,
+        top: 0.0,
     };
-    let main_w = width.min(MAIN_MAX);
-    let left = ((width - main_w) / 2.0).max(0.0) + MAIN_PAD_X;
-    let inner = (main_w - 2.0 * MAIN_PAD_X).max(0.0);
-    let mut y = MAIN_PAD_Y;
-
-    // Header: the logo, and the tabs on the right, centred on the logo's line.
-    let logo_h = Style::Logo.line();
-    let logo_w = painter.measure("emo", Text::new(Style::Logo), f32::MAX).0;
-    b.push(None, Rect::new(left, y, logo_w, logo_h), Look::Logo, "emo");
-    // emo's version beside the logo, on its baseline.
-    let version = env!("CARGO_PKG_VERSION");
-    let version_text = Text::new(Style::Small);
-    let version_y = y + painter.baseline(Style::Logo) - painter.baseline(Style::Small);
-    b.label(
-        version,
-        Rect::new(
-            left + logo_w + VERSION_GAP,
-            version_y,
-            b.text_width(version, version_text) + 1.0,
-            Style::Small.line(),
-        ),
-        version_text,
-        colors.muted,
-    );
-    b.keyed("version");
-    let tab_text = Text::new(Style::SmallBold);
-    let tab_h = Style::SmallBold.line() + 2.0 * TAB_PAD_Y;
-    let tab_ws = ["song", "spotify"].map(|t| painter.measure(t, tab_text, f32::MAX).0 + 2.0 * TAB_PAD_X);
-    let strip_w = tab_ws[0] + tab_ws[1] + 2.0 * (TABS_PAD + 1.0);
-    let strip_h = tab_h + 2.0 * (TABS_PAD + 1.0);
-    let strip = Rect::new(left + inner - strip_w, y + (logo_h - strip_h) / 2.0, strip_w, strip_h);
-    b.push(None, strip, Look::TabStrip, "");
-    let mut tx = strip.x + 1.0 + TABS_PAD;
-    for (i, (id, label)) in [(Id::TabSong, "song"), (Id::TabSpotify, "spotify")]
-        .into_iter()
-        .enumerate()
-    {
-        let selected = (app.tab == Tab::Song) == (i == 0);
-        b.push(
-            Some(id),
-            Rect::new(tx, strip.y + 1.0 + TABS_PAD, tab_ws[i], tab_h),
-            Look::Tab { label, selected },
-            label,
-        );
-        tx += tab_ws[i];
-    }
-    y += logo_h + HEADER_GAP + GAP;
-
+    // The rows go from the window's bottom up, and the rings get what's left over them.
+    let rows = match app.tab {
+        Tab::Song if app.song.is_none() => EMPTY_BOTTOM,
+        Tab::Song => b.song_height(),
+        Tab::Spotify => b.spotify_height() + STAGE_GAP,
+    };
+    let content = height.max(STAGE_TOP + STAGE_MIN + rows);
+    let stage = Rect::new(0.0, STAGE_TOP, width, content - rows - STAGE_TOP);
+    b.top = stage.bottom();
+    b.header(app);
+    let mut loading = None;
     match app.tab {
-        Tab::Song => y = b.song_tab(app, left, inner, y),
-        Tab::Spotify => y = b.spotify_tab(app, left, inner, y),
+        Tab::Song if app.song.is_none() => loading = b.empty(app, content),
+        Tab::Song => b.song(app, content),
+        Tab::Spotify => b.spotify(app, content),
     }
-
+    let unit = (width / STAGE_WIDTH)
+        .min(stage.h / STAGE_HEIGHT)
+        .clamp(STAGE_SCALE.0, STAGE_SCALE.1);
     Frame {
         elements: b.elements,
-        height: y + MAIN_PAD_Y,
+        height: content,
+        stage: Place {
+            area: Rect::new(0.0, 0.0, width, stage.bottom() + STAGE_SINK),
+            centre: (width / 2.0, stage.y + STAGE_MIDDLE * stage.h),
+            unit,
+        },
+        loading,
     }
 }
 
 struct Builder<'a> {
     elements: Vec<Element>,
     painter: &'a Painter,
-    colors: &'a Colors,
+    c: Colors,
+    /// The content's left edge and width, and the bottom of the rings' part.
+    x: f32,
+    w: f32,
+    top: f32,
+}
+
+fn center(style: Style) -> Text {
+    Text {
+        align: Align::Center,
+        wrap: true,
+        ..Text::new(style)
+    }
+}
+
+fn one_line(style: Style) -> Text {
+    Text {
+        ellipsis: true,
+        ..Text::new(style)
+    }
+}
+
+fn digits(style: Style, align: Align) -> Text {
+    Text {
+        align,
+        tabular: true,
+        ..Text::new(style)
+    }
 }
 
 impl Builder<'_> {
@@ -319,279 +375,439 @@ impl Builder<'_> {
         });
     }
 
-    /// Gives the last element an id for UI Automation.
-    fn keyed(&mut self, key: &'static str) {
-        if let Some(last) = self.elements.last_mut() {
-            last.key = key;
-        }
+    fn label(&mut self, key: &'static str, text: &str, rect: Rect, layout: Text, color: Color) {
+        let look = Look::Label {
+            text: text.to_string(),
+            layout,
+            color,
+        };
+        self.push(None, rect, look, text);
+        self.elements.last_mut().unwrap().key = key;
     }
 
-    fn label(&mut self, text: &str, rect: Rect, layout: Text, color: Color) {
-        self.push(
-            None,
-            rect,
-            Look::Label {
-                text: text.to_string(),
-                layout,
-                color,
-            },
-            text,
-        );
-    }
-
-    fn text_width(&self, text: &str, layout: Text) -> f32 {
-        self.painter.measure(text, layout, f32::MAX).0
+    fn text_width(&self, text: &str, style: Style) -> f32 {
+        self.painter.measure(text, Text::new(style), f32::MAX).0
     }
 
     /// The height `text` wraps to in `width`.
-    fn wrapped_height(&self, text: &str, layout: Text, width: f32) -> f32 {
+    fn text_height(&self, text: &str, layout: Text, width: f32) -> f32 {
         self.painter.measure(text, Text { wrap: true, ..layout }, width).1
     }
 
-    fn song_tab(&mut self, app: &App, left: f32, inner: f32, mut y: f32) -> f32 {
-        let c = *self.colors;
-        // The link box, the load button and, once a song is in, the folder button.
-        let row_h = Style::Body.line() + 2.0 * BOX_PAD_Y + 2.0;
-        let load_w = self.text_width("load", Text::new(Style::BodyBold)) + 2.0 * BUTTON_PAD_X;
-        let open_w = if app.song.is_some() { ICON_BUTTON + 8.0 } else { 0.0 };
-        let box_w = (inner - load_w - 8.0 - open_w).max(0.0);
-        self.push(
-            Some(Id::Link),
-            Rect::new(left, y, box_w, row_h),
-            Look::LinkBox {
-                focused: app.link_focused,
-            },
-            "link",
+    /// The logo with emo's version, and the tabs on the right.
+    fn header(&mut self, app: &App) {
+        let logo = Rect::new(
+            self.x,
+            HEADER_MIDDLE - Style::Logo.line() / 2.0,
+            self.text_width("emo", Style::Logo),
+            Style::Logo.line(),
         );
-        self.push(
-            Some(Id::Load),
-            Rect::new(left + box_w + 8.0, y, load_w, row_h),
-            Look::GlowButton {
-                label: "load",
-                enabled: true,
-            },
-            "load",
+        self.push(None, logo, Look::Logo, "emo");
+        let version = env!("CARGO_PKG_VERSION");
+        let baseline = logo.y + self.painter.baseline(Style::Logo) - self.painter.baseline(Style::Micro);
+        self.label(
+            "version",
+            version,
+            Rect::new(
+                logo.right() + VERSION_GAP,
+                baseline,
+                self.text_width(version, Style::Micro) + 1.0,
+                Style::Micro.line(),
+            ),
+            Text::new(Style::Micro),
+            self.c.placeholder,
         );
-        if app.song.is_some() {
+        let tabs = [
+            (Id::TabSong, "song", Tab::Song),
+            (Id::TabSpotify, "spotify", Tab::Spotify),
+        ];
+        let widths = tabs.map(|t| self.text_width(t.1, Style::SmallBold) + 2.0 * TAB_PAD_X);
+        let strip_w = widths[0] + widths[1] + 2.0 * TABS_PAD;
+        let strip = Rect::new(
+            self.x + self.w - strip_w,
+            HEADER_MIDDLE - TABS_HEIGHT / 2.0,
+            strip_w,
+            TABS_HEIGHT,
+        );
+        self.push(None, strip, Look::TabStrip, "");
+        let mut x = strip.x + TABS_PAD;
+        for ((id, label, tab), w) in tabs.into_iter().zip(widths) {
+            let selected = app.tab == tab;
             self.push(
-                Some(Id::Open),
-                Rect::new(left + inner - ICON_BUTTON, y, ICON_BUTTON, row_h),
-                Look::FolderButton,
-                "open a file",
+                Some(id),
+                Rect::new(x, strip.y + TABS_PAD, w, TABS_HEIGHT - 2.0 * TABS_PAD),
+                Look::Tab { label, selected },
+                label,
             );
+            x += w;
         }
-        y += row_h;
+    }
 
-        if app.song.is_none() {
-            y += GAP;
-            let h = 2.0 * DROP_PAD_Y + Style::Body.line() + 2.0;
-            self.push(
-                Some(Id::Drop),
-                Rect::new(left, y, inner, h),
-                Look::Drop {
-                    lit: app.drop_lit.value(),
-                },
-                "drop a song here or open a file",
-            );
-            y += h;
+    // The song tab with no song in ----------------------------------------------------------------
+
+    /// Returns the ring that closes around him.
+    fn empty(&mut self, app: &App, bottom: f32) -> Option<Bar> {
+        let (x, w, c) = (self.x, self.w, self.c);
+        let link = Rect::new(x, bottom - BOTTOM - LINK_TALL, w, LINK_TALL);
+        self.link_box(link, true);
+        let y = self.top + HEADLINE_GAP;
+        let status = app.status.as_ref();
+        if let Some(status) = status.filter(|s| matches!(s.kind, StatusKind::Busy | StatusKind::Progress)) {
+            // What's going on takes the place of the words.
+            let layout = center(Style::Title);
+            let h = self.text_height(&status.text, layout, w);
+            self.label("status", &status.text, Rect::new(x, y, w, h), layout, c.text);
+            let mut under = y + h + OPEN_GAP;
+            let bar = app.bar(status);
+            if let Bar::Fill(share) = bar {
+                let line = Style::BodyBold.line();
+                let layout = digits(Style::BodyBold, Align::Center);
+                self.label(
+                    "percent",
+                    &percent(share as f64),
+                    Rect::new(x, under, w, line),
+                    layout,
+                    c.accent,
+                );
+                under += line + OPEN_GAP;
+            }
+            if status.cancel {
+                self.words(Id::Cancel, "cancel", Style::Small, x + w / 2.0, under);
+            }
+            return Some(bar);
         }
-
-        if let Some(status) = &app.status {
-            y += GAP;
-            let text = Text {
-                ellipsis: true,
-                ..Text::new(Style::Small)
-            };
+        let headline = if app.dragging_over {
+            "let go to play it"
+        } else {
+            "drop a song here"
+        };
+        let (big, small) = (Style::Headline.line(), Style::Body.line());
+        self.label("", headline, Rect::new(x, y, w, big), center(Style::Headline), c.text);
+        // Anywhere on the words opens a file.
+        self.push(
+            Some(Id::Drop),
+            Rect::new(x, y - EMPTY_REACH, w, big + OPEN_GAP + small + 2.0 * EMPTY_REACH),
+            Look::Words {
+                label: "or open a file",
+                style: Style::Body,
+            },
+            "drop a song here or open a file",
+        );
+        if let Some(status) = status {
+            let layout = center(Style::Small);
+            let h = self.text_height(&status.text, layout, w);
             let color = if status.kind == StatusKind::Error {
                 c.error
             } else {
                 c.muted
             };
-            let cancel_w = if status.cancel {
-                self.text_width("cancel", Text::new(Style::Small)) + STATUS_ROW_GAP
-            } else {
-                0.0
-            };
-            let line = Style::Small.line();
-            let text_h = if status.kind == StatusKind::Error {
-                self.wrapped_height(&status.text, Text::new(Style::Small), inner - cancel_w)
-            } else {
-                line
-            };
-            let layout = if status.kind == StatusKind::Error {
-                Text {
-                    wrap: true,
-                    ..Text::new(Style::Small)
-                }
-            } else {
-                text
-            };
-            self.label(
-                &status.text,
-                Rect::new(left, y, inner - cancel_w, text_h),
-                layout,
-                color,
-            );
-            self.keyed("status");
-            if status.cancel {
-                let w = cancel_w - STATUS_ROW_GAP;
-                self.push(
-                    Some(Id::Cancel),
-                    Rect::new(left + inner - w, y, w, line),
-                    Look::TextButton { label: "cancel" },
-                    "cancel",
-                );
-            }
-            y += text_h;
-            if let Some(mut bar) = status.bar() {
-                if let Bar::Fill(_) = bar {
-                    bar = Bar::Fill(app.bar_fill.value());
-                }
-                y += STATUS_GAP;
-                self.push(None, Rect::new(left, y, inner, BAR), Look::Bar(bar), "");
-                y += BAR;
-            }
+            let y = link.y - BAR_GAP - h;
+            self.label("status", &status.text, Rect::new(x, y, w, h), layout, color);
         }
-
-        if let Some(song) = &app.song {
-            y += GAP;
-            let panel_top = y;
-            let panel_index = self.elements.len();
-            self.push(None, Rect::default(), Look::Panel, "");
-            let x = left + 1.0 + PANEL_PAD;
-            let w = (inner - 2.0 * (1.0 + PANEL_PAD)).max(0.0);
-            y += 1.0 + PANEL_PAD;
-
-            // The song's names, and the volume on the right.
-            let volume_w = ICON + VOLUME_GAP + VOLUME_WIDTH;
-            let names_w = (w - volume_w - TRANSPORT_GAP).max(0.0);
-            let title = Text {
-                ellipsis: true,
-                ..Text::new(Style::Title)
-            };
-            self.label(
-                &song.title,
-                Rect::new(x, y, names_w, Style::Title.line()),
-                title,
-                c.text,
-            );
-            self.keyed("title");
-            let mut names_h = Style::Title.line();
-            if !song.subtitle.is_empty() {
-                let subtitle = Text {
-                    ellipsis: true,
-                    ..Text::new(Style::Small)
-                };
-                self.label(
-                    &song.subtitle,
-                    Rect::new(x, y + names_h, names_w, Style::Small.line()),
-                    subtitle,
-                    c.muted,
-                );
-                self.keyed("subtitle");
-                names_h += Style::Small.line();
-            }
-            let volume_y = y + 2.0;
-            let volume_x = x + w - volume_w;
-            self.push(None, Rect::new(volume_x, volume_y + 1.0, ICON, ICON), Look::Speaker, "");
-            self.push(
-                Some(Id::Volume),
-                Rect::new(volume_x + ICON + VOLUME_GAP, volume_y, VOLUME_WIDTH, SLIDER_HEIGHT),
-                Look::Slider {
-                    fraction: app.volume as f32,
-                },
-                "volume",
-            );
-            y += names_h.max(SLIDER_HEIGHT + 2.0) + PANEL_GAP;
-
-            // Play, the position, and the times.
-            let playing = app.player.playing();
-            self.push(
-                Some(Id::Play),
-                Rect::new(x, y, PLAY, PLAY),
-                Look::Play { playing },
-                if playing { "pause" } else { "play" },
-            );
-            let time = app.time_text();
-            let time_text = Text {
-                tabular: true,
-                ..Text::new(Style::Tiny)
-            };
-            let time_w = self.text_width(&time, time_text);
-            let seek_x = x + PLAY + TRANSPORT_GAP;
-            let seek_w = (w - PLAY - time_w - 2.0 * TRANSPORT_GAP).max(0.0);
-            self.push(
-                Some(Id::Seek),
-                Rect::new(seek_x, y + (PLAY - SLIDER_HEIGHT) / 2.0, seek_w, SLIDER_HEIGHT),
-                Look::Slider {
-                    fraction: app.seek_fraction() as f32,
-                },
-                "position",
-            );
-            let line = Style::Tiny.line();
-            self.label(
-                &time,
-                Rect::new(x + w - time_w, y + (PLAY - line) / 2.0, time_w, line),
-                time_text,
-                c.muted,
-            );
-            self.keyed("time");
-            y += PLAY + PANEL_GAP;
-
-            y = self.slider(
-                Id::Speed,
-                "speed",
-                &speed_text(app.speed),
-                app.speed_fraction(),
-                x,
-                w,
-                y,
-            );
-            y += PANEL_GAP;
-            y = self.slider(Id::Reverb, "reverb", &percent(app.reverb), app.reverb, x, w, y);
-            y += PANEL_GAP;
-            y = self.slider(Id::Bass, "bass boost", &percent(app.bass), app.bass, x, w, y);
-            y += PANEL_GAP;
-
-            // The format and the export button, on the right.
-            let export_w = self.text_width("export", Text::new(Style::BodyBold)) + 2.0 * BUTTON_PAD_X;
-            let row_h = Style::Body.line() + 2.0 * BOX_PAD_Y;
-            let format = app.format.extension();
-            let select_w =
-                self.text_width("mp3", Text::new(Style::Body)) + SELECT_PAD_X + ICON + SELECT_ARROW_RIGHT + 4.0;
-            let select = Rect::new(x + w - export_w - 8.0 - select_w, y, select_w, row_h);
-            self.push(Some(Id::Format), select, Look::Select { label: format }, "format");
-            self.push(
-                Some(Id::Export),
-                Rect::new(x + w - export_w, y, export_w, row_h),
-                Look::GlowButton {
-                    label: "export",
-                    enabled: !app.exporting,
-                },
-                "export",
-            );
-            y += row_h + PANEL_PAD + 1.0;
-            self.elements[panel_index].rect = Rect::new(left, panel_top, inner, y - panel_top);
-            if app.format_open {
-                self.menu(select, app);
-            }
-        }
-        y
+        None
     }
 
-    /// The format's list, under the select.
-    fn menu(&mut self, select: Rect, app: &App) {
-        let rect = Rect::new(
-            select.x,
-            select.bottom() + 4.0,
-            select.w.max(80.0),
-            2.0 * MENU_ROW + 2.0,
+    /// The link box with its arrow button inside.
+    fn link_box(&mut self, r: Rect, raised: bool) {
+        self.push(Some(Id::Link), r, Look::LinkBox, "link");
+        let side = r.h - 2.0 * ARROW_INSET;
+        self.push(
+            Some(Id::Load),
+            Rect::new(r.right() - ARROW_INSET - side, r.y + ARROW_INSET, side, side),
+            Look::Arrow { raised },
+            "load",
         );
+    }
+
+    /// Underlined words to press, centred on `middle`.
+    fn words(&mut self, id: Id, label: &'static str, style: Style, middle: f32, y: f32) {
+        let w = self.text_width(label, style) + 1.0;
+        self.push(
+            Some(id),
+            Rect::new(middle - w / 2.0, y, w, style.line()),
+            Look::Words { label, style },
+            label,
+        );
+    }
+
+    // The song tab --------------------------------------------------------------------------------
+
+    fn song_height(&self) -> f32 {
+        BOTTOM + BAR + BAR_GAP + 2.0 * CARD + CARD_GAP + TRANSPORT_GAP + TRANSPORT + NAMES_GAP + NAMES + STAGE_GAP
+    }
+
+    fn song(&mut self, app: &App, bottom: f32) {
+        let (x, w, c) = (self.x, self.w, self.c);
+        let Some(song) = &app.song else { return };
+        // Drawn from the bottom up, and listed from the top down, the order Tab goes in.
+        let bar = bottom - BOTTOM - BAR;
+        let pair = bar - BAR_GAP - CARD;
+        let speed = pair - CARD_GAP - CARD;
+        let transport = speed - TRANSPORT_GAP - TRANSPORT;
+        let names = transport - NAMES_GAP - NAMES;
+
+        if let Some(status) = &app.status {
+            self.pill(app, status, names - PILL_GAP);
+        }
+        self.names(app, &song.names.title, &song.names.subtitle, names);
+        self.volume(Id::Volume, app.volume, names);
+
+        let playing = app.player.playing();
+        self.play(Id::Play, playing, transport);
+        let (sx, sw) = self.beside_play();
+        self.push(
+            Some(Id::Seek),
+            Rect::new(sx, transport - 1.0, sw, WAVE),
+            Look::Wave {
+                fraction: app.seek_fraction() as f32,
+                over: app.seek_over,
+            },
+            "position",
+        );
+        let (position, duration) = app.times();
+        let line = Style::Tiny.line();
+        let times = Rect::new(sx, transport + TRANSPORT - line + 1.0, sw, line);
+        self.label("time", &position, times, digits(Style::Tiny, Align::Left), c.text);
+        self.label("duration", &duration, times, digits(Style::Tiny, Align::Right), c.muted);
+
+        self.slider(
+            Id::Speed,
+            "speed",
+            &speed_text(app.speed),
+            app.speed_fraction(),
+            Some(app.normal_speed()),
+            Rect::new(x, speed, w, CARD),
+        );
+        self.pair((Id::Reverb, app.reverb), (Id::Bass, app.bass), pair);
+
+        // In on the left, out on the right.
+        let export = EXPORT + FORMAT;
+        let link_w = w - export - FOLDER - 2.0 * CARD_GAP;
+        self.link_box(Rect::new(x, bar, link_w, BAR), false);
+        self.push(
+            Some(Id::Open),
+            Rect::new(x + link_w + CARD_GAP, bar, FOLDER, BAR),
+            Look::Folder,
+            "open a file",
+        );
+        let ex = x + w - export;
+        self.push(None, Rect::new(ex, bar, export, BAR), Look::Split, "");
+        self.push(
+            Some(Id::Export),
+            Rect::new(ex, bar, EXPORT, BAR),
+            Look::Export {
+                enabled: !app.exporting,
+            },
+            "export",
+        );
+        let format = Rect::new(ex + EXPORT, bar, FORMAT, BAR);
+        self.push(
+            Some(Id::Format),
+            format,
+            Look::Format {
+                label: app.format.extension(),
+            },
+            "format",
+        );
+        if app.format_open {
+            self.menu(format, app);
+        }
+    }
+
+    /// The cover and the names beside it, with room for the volume at the end of the title.
+    fn names(&mut self, app: &App, title: &str, subtitle: &str, y: f32) {
+        let (mut x, c) = (self.x, self.c);
+        let mut room = self.w - VOLUME - VOLUME_GAP - SPEAKER - COVER_GAP;
+        if app.cover().is_some() {
+            self.push(None, Rect::new(x, y, NAMES, NAMES), Look::Cover, "");
+            x += NAMES + COVER_GAP;
+            room -= NAMES + COVER_GAP;
+        }
+        let live = app.tab == Tab::Spotify;
+        let line = Style::Title.line();
+        // A title alone sits in the middle of the row.
+        let top = if subtitle.is_empty() && app.cover().is_some() {
+            y + (NAMES - line) / 2.0
+        } else {
+            y
+        };
+        self.label(
+            if live { "live-title" } else { "title" },
+            title,
+            Rect::new(x, top, room.max(0.0), line),
+            one_line(Style::Title),
+            c.text,
+        );
+        if !subtitle.is_empty() {
+            let w = self.x + self.w - x;
+            self.label(
+                if live { "live-artist" } else { "subtitle" },
+                subtitle,
+                Rect::new(x, y + line, w, Style::Small.line()),
+                one_line(Style::Small),
+                c.muted,
+            );
+        }
+    }
+
+    /// The speaker and the volume slider, at the end of the title's line.
+    fn volume(&mut self, id: Id, volume: f64, y: f32) {
+        let line = Style::Title.line();
+        let x = self.x + self.w - VOLUME;
+        self.push(
+            None,
+            Rect::new(x - VOLUME_GAP - SPEAKER, y + (line - SPEAKER) / 2.0, SPEAKER, SPEAKER),
+            Look::Speaker,
+            "",
+        );
+        self.push(
+            Some(id),
+            Rect::new(x, y + (line - VOLUME_HEIGHT) / 2.0, VOLUME, VOLUME_HEIGHT),
+            Look::SmallSlider {
+                fraction: volume as f32,
+            },
+            "volume",
+        );
+    }
+
+    fn play(&mut self, id: Id, playing: bool, y: f32) {
+        self.push(
+            Some(id),
+            Rect::new(self.x, y, TRANSPORT, TRANSPORT),
+            Look::Play { playing },
+            if playing { "pause" } else { "play" },
+        );
+    }
+
+    /// The left edge and the width of what sits beside the play button.
+    fn beside_play(&self) -> (f32, f32) {
+        let by = TRANSPORT + TRANSPORT_GAP;
+        (self.x + by, (self.w - by).max(0.0))
+    }
+
+    /// A card with a name, its value and its slider.
+    fn slider(&mut self, id: Id, name: &str, value: &str, fraction: f64, tick: Option<f64>, card: Rect) {
+        self.push(None, card, Look::Card, "");
+        let line = Style::SmallBold.line();
+        let text = Rect::new(
+            card.x + CARD_PAD,
+            card.y + CARD_TEXT,
+            (card.w - 2.0 * CARD_PAD).max(0.0),
+            line,
+        );
+        self.label("", name, text, Text::new(Style::SmallBold), self.c.text);
+        let key = match id {
+            Id::Speed => "speed-out",
+            Id::Reverb => "reverb-out",
+            Id::Bass => "bass-out",
+            Id::LiveSpeed => "live-speed-out",
+            Id::LiveBass => "live-bass-out",
+            _ => "live-reverb-out",
+        };
+        self.label(key, value, text, digits(Style::SmallBold, Align::Right), self.c.accent);
+        self.push(
+            Some(id),
+            Rect::new(card.x, card.bottom() - GRAB, card.w, GRAB),
+            Look::Slider {
+                fraction: fraction as f32,
+                tick: tick.map(|t| t as f32),
+            },
+            name,
+        );
+    }
+
+    /// The reverb and the bass boost, side by side.
+    fn pair(&mut self, reverb: (Id, f64), bass: (Id, f64), y: f32) {
+        let half = (self.w - CARD_GAP) / 2.0;
+        for (i, (name, (id, value))) in [("reverb", reverb), ("bass boost", bass)].into_iter().enumerate() {
+            let x = self.x + i as f32 * (half + CARD_GAP);
+            self.slider(id, name, &percent(value), value, None, Rect::new(x, y, half, CARD));
+        }
+    }
+
+    /// The status line, its bottom at `bottom`: it floats over the rings, so nothing moves for it.
+    fn pill(&mut self, app: &App, status: &Status, bottom: f32) {
+        let word = match status.kind {
+            _ if status.cancel => Some((Id::Cancel, "cancel")),
+            StatusKind::Error => Some((Id::Dismiss, "ok")),
+            _ => None,
+        };
+        let bar = matches!(status.kind, StatusKind::Busy | StatusKind::Progress).then(|| app.bar(status));
+        self.notice(
+            "status",
+            &status.text,
+            status.kind == StatusKind::Error,
+            word,
+            bar,
+            bottom,
+        );
+    }
+
+    fn notice(
+        &mut self,
+        key: &'static str,
+        text: &str,
+        error: bool,
+        word: Option<(Id, &'static str)>,
+        bar: Option<Bar>,
+        bottom: f32,
+    ) {
+        let (pad_x, pad_y) = PILL_PAD;
+        let word_w = word.map_or(0.0, |(_, label)| self.text_width(label, Style::Small) + 1.0);
+        let gap = if word.is_some() { PILL_WORD_GAP } else { 0.0 };
+        let room = (self.w - 2.0 * pad_x - word_w - gap).max(0.0);
+        let layout = if error {
+            Text {
+                wrap: true,
+                ..Text::new(Style::Small)
+            }
+        } else {
+            one_line(Style::Small)
+        };
+        let text_h = if error {
+            self.text_height(text, layout, room)
+        } else {
+            Style::Small.line()
+        };
+        let h = text_h + 2.0 * pad_y + if bar.is_some() { PILL_BAR + 3.0 } else { 0.0 };
+        let r = Rect::new(self.x, bottom - h, self.w, h);
+        self.push(None, r, Look::Card, "");
+        let color = if error { self.c.error } else { self.c.text };
+        self.label(
+            key,
+            text,
+            Rect::new(r.x + pad_x, r.y + pad_y, room, text_h),
+            layout,
+            color,
+        );
+        if let Some((id, label)) = word {
+            self.words(id, label, Style::Small, r.right() - pad_x - word_w / 2.0, r.y + pad_y);
+        }
+        if let Some(bar) = bar {
+            let y = r.bottom() - pad_y - PILL_BAR + 2.0;
+            self.push(
+                None,
+                Rect::new(r.x + pad_x, y, r.w - 2.0 * pad_x, PILL_BAR),
+                Look::Bar(bar),
+                "",
+            );
+        }
+    }
+
+    /// The format's list, over its button.
+    fn menu(&mut self, button: Rect, app: &App) {
+        let h = 2.0 * MENU_ROW + 2.0 * MENU_PAD;
+        let rect = Rect::new(button.x, button.y - 6.0 - h, button.w, h);
         self.push(None, rect, Look::Menu, "");
         for (i, (id, label)) in [(Id::FormatMp3, "mp3"), (Id::FormatWav, "wav")].into_iter().enumerate() {
             self.push(
                 Some(id),
-                Rect::new(rect.x + 1.0, rect.y + 1.0 + i as f32 * MENU_ROW, rect.w - 2.0, MENU_ROW),
+                Rect::new(
+                    rect.x + MENU_PAD,
+                    rect.y + MENU_PAD + i as f32 * MENU_ROW,
+                    rect.w - 2.0 * MENU_PAD,
+                    MENU_ROW,
+                ),
                 Look::MenuItem {
                     label,
                     lit: app.menu_choice == i,
@@ -601,196 +817,108 @@ impl Builder<'_> {
         }
     }
 
-    /// A named slider with its value on the right. Returns the y under it.
-    #[allow(clippy::too_many_arguments)]
-    fn slider(&mut self, id: Id, name: &str, value: &str, fraction: f64, x: f32, w: f32, y: f32) -> f32 {
-        let c = *self.colors;
-        let line = Style::Body.line();
-        self.label(name, Rect::new(x, y, w / 2.0, line), Text::new(Style::BodyBold), c.text);
-        let value_text = Text {
-            align: Align::Right,
-            tabular: true,
-            ..Text::new(Style::Body)
-        };
-        self.label(value, Rect::new(x + w / 2.0, y, w / 2.0, line), value_text, c.muted);
-        self.keyed(match id {
-            Id::Speed => "speed-out",
-            Id::Reverb => "reverb-out",
-            Id::Bass => "bass-out",
-            Id::LiveSpeed => "live-speed-out",
-            Id::LiveBass => "live-bass-out",
-            _ => "live-reverb-out",
-        });
-        let y = y + line + SLIDER_ROW_GAP;
-        self.push(
-            Some(id),
-            Rect::new(x, y, w, SLIDER_HEIGHT),
-            Look::Slider {
-                fraction: fraction as f32,
-            },
-            name,
-        );
-        y + SLIDER_HEIGHT
+    // The spotify tab -----------------------------------------------------------------------------
+
+    fn note_height(&self) -> f32 {
+        self.text_height(NOTE, center(Style::Tiny), self.w)
     }
 
-    fn spotify_tab(&mut self, app: &App, left: f32, inner: f32, mut y: f32) -> f32 {
-        let c = *self.colors;
-        let panel_top = y;
-        let panel_index = self.elements.len();
-        self.push(None, Rect::default(), Look::Panel, "");
-        let x = left + 1.0 + PANEL_PAD;
-        let w = (inner - 2.0 * (1.0 + PANEL_PAD)).max(0.0);
-        y += 1.0 + PANEL_PAD;
+    fn spotify_height(&self) -> f32 {
+        BOTTOM
+            + self.note_height()
+            + NOTE_GAP
+            + 2.0 * CARD
+            + CARD_GAP
+            + TRANSPORT_GAP
+            + TRANSPORT
+            + NAMES_GAP
+            + NAMES
+            + STATE_GAP
+            + Style::TinyBold.line()
+    }
 
+    fn spotify(&mut self, app: &App, bottom: f32) {
+        let (x, w, c) = (self.x, self.w, self.c);
+        let note = bottom - BOTTOM - self.note_height();
+        let pair = note - NOTE_GAP - CARD;
+        let speed = pair - CARD_GAP - CARD;
+        let transport = speed - TRANSPORT_GAP - TRANSPORT;
+        let names = transport - NAMES_GAP - NAMES;
+        let state = names - STATE_GAP - Style::TinyBold.line();
+        if let Some(error) = &app.live_error {
+            self.notice("live-error", error, true, None, None, state - PILL_GAP);
+        }
         match &app.live_view {
             LiveView::Waiting => {
-                y += WAITING_PAD_Y;
-                let heading = Text {
-                    align: Align::Center,
-                    ..Text::new(Style::Heading)
-                };
-                let line = Style::Heading.line();
+                let (big, small) = (center(Style::Title), center(Style::Body));
+                let words = "open spotify and play a song";
+                let h = self.text_height(words, big, w);
+                let y = state + (speed - TRANSPORT_GAP - state - h - OPEN_GAP - Style::Body.line()) / 2.0;
+                self.label("live-waiting", words, Rect::new(x, y, w, h), big, c.text);
                 self.label(
-                    "open spotify and play a song",
-                    Rect::new(x, y, w, line),
-                    heading,
-                    c.text,
+                    "",
+                    "emo picks it up as soon as it plays.",
+                    Rect::new(x, y + h + OPEN_GAP, w, Style::Body.line()),
+                    small,
+                    c.muted,
                 );
-                self.keyed("live-waiting");
-                y += line + WAITING_GAP;
-                let body = Text {
-                    align: Align::Center,
-                    wrap: true,
-                    ..Text::new(Style::Body)
-                };
-                let text = "emo picks it up as soon as it plays.";
-                let h = self.wrapped_height(text, body, w);
-                self.label(text, Rect::new(x, y, w, h), body, c.muted);
-                y += h + WAITING_PAD_Y + PANEL_GAP;
             }
             LiveView::Song { title, artist, playing } => {
                 let line = Style::TinyBold.line();
                 self.push(
                     None,
-                    Rect::new(x, y + (line - DOT) / 2.0, DOT, DOT),
+                    Rect::new(x, state + (line - DOT) / 2.0, DOT, DOT),
                     Look::Dot { paused: !playing },
                     "",
                 );
-                let state = if *playing {
+                let words = if *playing {
                     "playing from spotify"
                 } else {
                     "paused in spotify"
                 };
                 self.label(
-                    state,
-                    Rect::new(x + DOT + LIVE_GAP, y, w - DOT - LIVE_GAP, line),
+                    "live-state",
+                    words,
+                    Rect::new(x + DOT + DOT_GAP, state, w - DOT - DOT_GAP, line),
                     Text::new(Style::TinyBold),
                     c.muted,
                 );
-                self.keyed("live-state");
-                y += line + PANEL_GAP;
-                let title_text = if title.is_empty() { "spotify" } else { title };
-                let names = Text {
-                    ellipsis: true,
-                    ..Text::new(Style::Title)
-                };
-                self.label(title_text, Rect::new(x, y, w, Style::Title.line()), names, c.text);
-                self.keyed("live-title");
-                y += Style::Title.line();
-                if !artist.is_empty() {
-                    let subtitle = Text {
-                        ellipsis: true,
-                        ..Text::new(Style::Small)
-                    };
-                    self.label(artist, Rect::new(x, y, w, Style::Small.line()), subtitle, c.muted);
-                    self.keyed("live-artist");
-                    y += Style::Small.line();
-                }
-                y += PANEL_GAP;
-                self.push(
-                    Some(Id::LivePlay),
-                    Rect::new(x, y, PLAY, PLAY),
-                    Look::Play { playing: *playing },
-                    if *playing { "pause" } else { "play" },
-                );
-                let lead_x = x + PLAY + TRANSPORT_GAP;
-                let lead_w = (w - PLAY - TRANSPORT_GAP).max(0.0);
+                let title = if title.is_empty() { "spotify" } else { title };
+                self.names(app, title, artist, names);
+                self.volume(Id::LiveVolume, app.live_volume, names);
+                self.play(Id::LivePlay, *playing, transport);
+                let (bx, bw) = self.beside_play();
                 let line = Style::Tiny.line();
-                let lead_h = line + STATUS_GAP + BAR;
-                let lead_y = y + (PLAY - lead_h) / 2.0;
+                let y = transport + (TRANSPORT - line - STATE_GAP - BEHIND_BAR) / 2.0;
                 if *playing {
-                    let behind = Text {
-                        tabular: true,
-                        ..Text::new(Style::Tiny)
-                    };
                     self.label(
+                        "live-behind",
                         &format!("{:.1} s behind spotify", app.behind),
-                        Rect::new(lead_x, lead_y, lead_w, line),
-                        behind,
+                        Rect::new(bx, y, bw, line),
+                        digits(Style::Tiny, Align::Left),
                         c.muted,
                     );
-                    self.keyed("live-behind");
                 }
-                let fill = if *playing { app.lead_fraction() } else { 0.0 };
+                let held = if *playing { app.lead_fraction() } else { 0.0 };
                 self.push(
                     None,
-                    Rect::new(lead_x, lead_y + line + STATUS_GAP, lead_w, BAR),
-                    Look::Bar(Bar::Fill(fill as f32)),
+                    Rect::new(bx, y + line + STATE_GAP, bw, BEHIND_BAR),
+                    Look::Bar(Bar::Fill(held as f32)),
                     "",
                 );
-                y += PLAY + PANEL_GAP;
             }
         }
-        if let Some(error) = &app.live_error {
-            let text = Text {
-                wrap: true,
-                ..Text::new(Style::Small)
-            };
-            let h = self.wrapped_height(error, text, w);
-            self.label(error, Rect::new(x, y, w, h), text, c.error);
-            self.keyed("live-error");
-            y += h + PANEL_GAP;
-        }
-        y = self.slider(
+        self.slider(
             Id::LiveSpeed,
             "speed",
             &speed_text(app.live_speed),
             app.live_speed_fraction(),
-            x,
-            w,
-            y,
+            None,
+            Rect::new(x, speed, w, CARD),
         );
-        y += PANEL_GAP;
-        y = self.slider(
-            Id::LiveReverb,
-            "reverb",
-            &percent(app.live_reverb),
-            app.live_reverb,
-            x,
-            w,
-            y,
-        );
-        y += PANEL_GAP;
-        y = self.slider(
-            Id::LiveBass,
-            "bass boost",
-            &percent(app.live_bass),
-            app.live_bass,
-            x,
-            w,
-            y,
-        );
-        y += PANEL_GAP;
-        let note = Text {
-            wrap: true,
-            ..Text::new(Style::Tiny)
-        };
-        let text = "spotify is turned down in the volume mixer while emo plays it, and spotify's own volume slider sets how loud emo plays it. the song tab turns spotify back up.";
-        let h = self.wrapped_height(text, note, w);
-        self.label(text, Rect::new(x, y, w, h), note, c.muted);
-        y += h + PANEL_PAD + 1.0;
-        self.elements[panel_index].rect = Rect::new(left, panel_top, inner, y - panel_top);
-        y
+        self.pair((Id::LiveReverb, app.live_reverb), (Id::LiveBass, app.live_bass), pair);
+        let h = self.note_height();
+        self.label("", NOTE, Rect::new(x, note, w, h), center(Style::Tiny), c.placeholder);
     }
 }
 
@@ -802,213 +930,295 @@ pub fn percent(value: f64) -> String {
     format!("{}%", (value * 100.0).round())
 }
 
-/// Where a slider's thumb sits, and how a pointer's x maps to a fraction.
-pub fn slider_fraction(rect: Rect, x: f32) -> f64 {
-    let travel = (rect.w - THUMB).max(1.0);
-    (((x - rect.x - THUMB / 2.0) / travel) as f64).clamp(0.0, 1.0)
+/// What the drawing needs beyond the frame.
+pub struct Now<'a> {
+    pub app: &'a App,
+    /// The keyboard's focus, when it shows.
+    pub focus: Option<Id>,
+    /// Seconds emo has run.
+    pub time: f32,
+    pub scroll: f32,
+    /// The window's size.
+    pub view: (f32, f32),
 }
 
-/// Draws the frame, scrolled up by `scroll`, in a window `view_w` by `view_h`.
-#[allow(clippy::too_many_arguments)]
-pub fn paint(
-    frame: &Frame,
-    painter: &Painter,
-    colors: &Colors,
-    focus: Option<Id>,
-    time: f32,
-    scroll: f32,
-    view_w: f32,
-    view_h: f32,
-) {
-    let c = colors;
-    painter.clear(c.background);
+/// Him and the ring around him, between the rings and the controls.
+pub fn paint_middle(frame: &Frame, painter: &Painter, c: &Colors, pose: super::guy::Pose, time: f32, scroll: f32) {
+    let Place { centre, unit, .. } = frame.stage;
+    let middle = (centre.0, centre.1 - scroll);
+    super::guy::draw(painter, middle, GUY * unit, pose, (c.one, c.two), c.hair);
+    let Some(bar) = frame.loading else { return };
+    let arc = |from: f32, share: f32, paint: Paint| {
+        let points: Vec<(f32, f32)> = (0..=(120.0 * share).ceil() as usize)
+            .map(|i| {
+                let turn = from + (i as f32 / 120.0).min(share) - 0.25;
+                let angle = turn * std::f32::consts::TAU;
+                let radius = LOADING_RADIUS * unit;
+                (middle.0 + radius * angle.cos(), middle.1 + radius * angle.sin())
+            })
+            .collect();
+        painter.stroke(&points, false, paint, LOADING_WIDTH * unit);
+    };
+    arc(0.0, 1.0, Paint::Solid(mix(c.background, c.one, 0.22)));
+    let bright = Paint::Corner(mix(c.one, super::paint::WHITE, 0.3), c.two);
+    match bar {
+        Bar::Fill(share) if share > 0.0 => arc(0.0, share.min(1.0), bright),
+        Bar::Fill(_) => {}
+        Bar::Busy => arc(time / BUSY_TURN % 1.0, BUSY_SHARE, bright),
+    }
+}
+
+/// Draws the controls, scrolled up by `now.scroll`.
+pub fn paint(frame: &Frame, painter: &Painter, c: &Colors, now: &Now) {
+    let app = now.app;
     for element in &frame.elements {
-        let r = element.rect.offset(-scroll);
-        if r.bottom() < 0.0 || r.y > view_h {
+        let r = element.rect.offset(-now.scroll);
+        if r.bottom() < 0.0 || r.y > now.view.1 {
             continue;
         }
+        let lit = element.id.map_or(0.0, |id| app.lights.of(id));
+        let down = element.id.is_some() && app.pressed == element.id && app.hover == element.id;
         match &element.look {
-            Look::Logo => painter.text("emo", r, Text::new(Style::Logo), Paint::Glow),
-            Look::TabStrip => {
-                painter.fill(r, r.h / 2.0, Paint::Solid(c.panel));
-                painter.border(r, r.h / 2.0, c.line, false);
-            }
+            Look::Logo => painter.text("emo", r, Text::new(Style::Logo), c.glow()),
+            Look::TabStrip => card(painter, c, r, r.h / 2.0, c.panel),
             Look::Tab { label, selected } => {
                 if *selected {
-                    painter.fill(r, r.h / 2.0, Paint::Glow);
+                    let ground = if c.edge.is_some() { c.one } else { c.button_lit };
+                    painter.fill(r, r.h / 2.0, Paint::Solid(ground));
                 }
-                let color = if *selected { c.on_glow } else { c.muted };
+                let color = match (selected, c.edge) {
+                    (true, Some(_)) => c.on_glow,
+                    (true, None) => c.text,
+                    _ => mix(c.muted, c.text, lit),
+                };
                 centered(painter, label, r, Style::SmallBold, color);
             }
-            Look::LinkBox { focused } => {
-                painter.fill(r, BOX_RADIUS, Paint::Solid(c.panel));
-                painter.border(r, BOX_RADIUS, if *focused { c.focus } else { c.line }, false);
-            }
-            Look::GlowButton { label, enabled } => {
-                let opacity = if *enabled { 1.0 } else { 0.5 };
-                painter.fill_faded(r, BOX_RADIUS, Paint::Glow, opacity);
-                let line = Style::BodyBold.line();
-                let text = Text {
-                    align: Align::Center,
-                    ..Text::new(Style::BodyBold)
-                };
-                painter.text_faded(
-                    label,
-                    Rect::new(r.x, r.y + (r.h - line) / 2.0, r.w, line),
-                    text,
-                    Paint::Solid(c.on_glow),
-                    opacity,
-                );
-            }
-            Look::FolderButton => {
-                painter.fill(r, BOX_RADIUS, Paint::Solid(c.panel));
-                painter.border(r, BOX_RADIUS, c.line, false);
-                let icon = Rect::new(r.x + (r.w - ICON) / 2.0, r.y + (r.h - ICON) / 2.0, ICON, ICON);
-                painter.icon(Icon::Folder, icon, c.muted, ICON_STROKE);
-            }
-            Look::Drop { lit } => {
-                if *lit > 0.0 {
-                    painter.fill(r, DROP_RADIUS, Paint::Solid(mix(c.background, c.drop_hover, *lit)));
+            Look::LinkBox => {
+                card(painter, c, r, BOX_RADIUS, c.panel);
+                if app.link_focused {
+                    painter.border(r, BOX_RADIUS, mix(c.panel, c.one, 0.5));
                 }
-                painter.border(r, DROP_RADIUS, mix(c.line, c.focus, *lit), true);
-                // "drop a song here or open a file", the last three words underlined.
-                let lead = "drop a song here or ";
-                let link = "open a file";
-                let plain = Text::new(Style::Body);
-                let underlined = Text {
-                    underline: true,
-                    ..plain
+            }
+            Look::Arrow { raised } => {
+                let radius = BOX_RADIUS - ARROW_INSET + 1.0;
+                let color = if *raised {
+                    painter.fill(r, radius, c.raised(lit));
+                    c.on_glow
+                } else {
+                    painter.fill_faded(r, radius, Paint::Solid(c.button_lit), lit);
+                    mix(c.muted, c.text, lit)
                 };
-                let (lead_w, link_w) = (
-                    painter.measure(lead, plain, f32::MAX).0,
-                    painter.measure(link, plain, f32::MAX).0,
+                painter.icon(Icon::Arrow, middle(r, ARROW), color, 2.0);
+            }
+            Look::Folder => {
+                card(painter, c, r, BOX_RADIUS, mix(c.panel, c.button_lit, lit));
+                painter.icon(
+                    Icon::Folder,
+                    middle(r, ICON),
+                    mix(c.muted, c.text, 0.6 + 0.4 * lit),
+                    ICON_STROKE,
                 );
-                let line = Style::Body.line();
-                let x = r.x + (r.w - lead_w - link_w) / 2.0;
-                let y = r.y + (r.h - line) / 2.0;
-                painter.text(lead, Rect::new(x, y, lead_w + 1.0, line), plain, Paint::Solid(c.muted));
-                painter.text(
-                    link,
-                    Rect::new(x + lead_w, y, link_w + 1.0, line),
-                    underlined,
-                    Paint::Solid(c.muted),
-                );
+            }
+            Look::Card => card(painter, c, r, CARD_RADIUS, c.panel),
+            Look::Cover => {
+                if let Some(cover) = app.cover() {
+                    painter.picture(cover, r, COVER_RADIUS);
+                }
             }
             Look::Label { text, layout, color } => painter.text(text, r, *layout, Paint::Solid(*color)),
-            Look::TextButton { label } => {
+            Look::Words { label, style } => {
                 let text = Text {
+                    align: Align::Center,
                     underline: true,
-                    ..Text::new(Style::Small)
+                    ..Text::new(*style)
                 };
-                painter.text(label, r, text, Paint::Solid(c.text));
+                // The words sit at the bottom of a bigger area to press.
+                let inset = if element.id == Some(Id::Drop) { EMPTY_REACH } else { 0.0 };
+                let y = r.bottom() - inset - style.line();
+                painter.text(
+                    label,
+                    Rect::new(r.x, y, r.w, style.line()),
+                    text,
+                    Paint::Solid(mix(c.muted, c.text, lit)),
+                );
             }
             Look::Bar(bar) => {
-                painter.fill(r, BAR_RADIUS, Paint::Solid(c.line));
-                painter.clip(r);
+                painter.fill(r, r.h / 2.0, Paint::Solid(c.track));
                 match bar {
-                    Bar::Fill(fraction) => {
-                        if *fraction > 0.0 {
-                            painter.fill(
-                                Rect::new(r.x, r.y, r.w * fraction.min(1.0), r.h),
-                                BAR_RADIUS,
-                                Paint::Glow,
-                            );
-                        }
+                    Bar::Fill(share) if *share > 0.0 => {
+                        let filled = Rect::new(r.x, r.y, r.w * share.min(1.0), r.h);
+                        painter.fill(filled, r.h / 2.0, c.filled());
                     }
+                    Bar::Fill(_) => {}
                     Bar::Busy => {
-                        // The page's `busy` animation: a 30% part sliding from -100% to 340% of its
-                        // own width, eased in and out.
-                        let part = r.w * BUSY_SHARE;
-                        let t = (time % BUSY_SWEEP) / BUSY_SWEEP;
-                        let eased = ease_in_out(t);
-                        let x = r.x + part * (-1.0 + 4.4 * eased);
-                        painter.fill(Rect::new(x, r.y, part, r.h), BAR_RADIUS, Paint::Glow);
+                        let part = r.w * SWEEP_SHARE;
+                        let t = now.time / SWEEP % 1.0;
+                        let x = r.x - part + (r.w + part) * t * t * (3.0 - 2.0 * t);
+                        painter.clip(r);
+                        painter.fill(Rect::new(x, r.y, part, r.h), r.h / 2.0, c.filled());
+                        painter.unclip();
                     }
                 }
-                painter.unclip();
-            }
-            Look::Panel => {
-                painter.fill(r, PANEL_RADIUS, Paint::Solid(c.panel));
-                painter.border(r, PANEL_RADIUS, c.line, false);
             }
             Look::Speaker => painter.icon(Icon::Speaker, r, c.muted, ICON_STROKE),
-            Look::Slider { fraction } => {
-                let f = fraction.clamp(0.0, 1.0);
-                let track = Rect::new(r.x, r.y + (r.h - TRACK) / 2.0, r.w, TRACK);
-                painter.fill(track, TRACK / 2.0, Paint::Solid(c.line));
-                if f > 0.0 {
-                    // The whole gradient runs across the filled part, as the page's track did.
-                    let filled = Rect::new(track.x, track.y, track.w * f, track.h);
-                    painter.clip(filled);
-                    painter.fill_across(track, TRACK / 2.0, Paint::Glow, filled, 1.0);
-                    painter.unclip();
+            Look::Slider { fraction, tick } => {
+                let (start, length) = element.travel();
+                let y = r.bottom() - TRACK_BOTTOM - TRACK;
+                let track = Rect::new(r.x + CARD_PAD, y, r.w - 2.0 * CARD_PAD, TRACK);
+                painter.fill(track, TRACK / 2.0, Paint::Solid(c.track));
+                if let Some(tick) = tick {
+                    let x = start + tick * length;
+                    painter.fill(
+                        Rect::new(x - 1.0, y - 1.5, 2.0, TRACK + 3.0),
+                        1.0,
+                        Paint::Solid(c.muted),
+                    );
                 }
-                let cx = r.x + THUMB / 2.0 + f * (r.w - THUMB);
-                let cy = r.y + r.h / 2.0;
-                painter.circle(cx, cy, THUMB / 2.0 + HALO, Paint::Solid(c.halo));
-                painter.circle(cx, cy, THUMB / 2.0, Paint::Solid(c.text));
+                let (x, middle) = (start + fraction.clamp(0.0, 1.0) * length, y + TRACK / 2.0);
+                if *fraction > 0.0 {
+                    painter.fill(Rect::new(track.x, y, x - track.x, TRACK), TRACK / 2.0, c.filled());
+                }
+                thumb(painter, c, (x, middle), THUMB + (THUMB_LIT - THUMB) * lit, lit);
+            }
+            Look::SmallSlider { fraction } => {
+                let (start, length) = element.travel();
+                let y = r.y + (r.h - SMALL_TRACK) / 2.0;
+                painter.fill(Rect::new(r.x, y, r.w, SMALL_TRACK), 2.0, Paint::Solid(c.track));
+                let x = start + fraction.clamp(0.0, 1.0) * length;
+                painter.fill(
+                    Rect::new(r.x, y, x - r.x, SMALL_TRACK),
+                    2.0,
+                    Paint::Solid(mix(c.muted, c.accent, lit)),
+                );
+                thumb(painter, c, (x, r.y + r.h / 2.0), SMALL_THUMB, lit);
+            }
+            Look::Wave { fraction, over } => {
+                if let Some(song) = &app.song {
+                    wave(painter, c, r, &song.wave, *fraction, *over);
+                }
             }
             Look::Play { playing } => {
-                painter.circle(r.x + r.w / 2.0, r.y + r.h / 2.0, r.w / 2.0, Paint::Glow);
-                let icon = Rect::new(
-                    r.x + (r.w - PLAY_ICON) / 2.0,
-                    r.y + (r.h - PLAY_ICON) / 2.0,
-                    PLAY_ICON,
-                    PLAY_ICON,
-                );
-                painter.icon(if *playing { Icon::Pause } else { Icon::Play }, icon, c.on_glow, 0.0);
+                let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+                let size = r.w / 2.0 * if down { 0.95 } else { 1.0 };
+                painter.circle(x, y, size, c.raised(lit));
+                let icon = if *playing { Icon::Pause } else { Icon::Play };
+                painter.icon(icon, middle(r, 25.0), c.on_glow, 0.0);
             }
-            Look::Select { label } => {
-                painter.fill(r, BOX_RADIUS, Paint::Solid(c.background));
-                painter.border(r, BOX_RADIUS, c.line, false);
+            Look::Split => card(painter, c, r, BOX_RADIUS, c.button),
+            Look::Export { enabled } => {
+                painter.fill_faded(r.inset(3.0), BOX_RADIUS - 3.0, Paint::Solid(c.button_lit), lit);
+                let opacity = if *enabled { 1.0 } else { 0.45 };
+                let color = [c.accent[0], c.accent[1], c.accent[2], opacity];
+                centered(painter, "export", r, Style::BodyBold, color);
+            }
+            Look::Format { label } => {
+                painter.fill(
+                    Rect::new(r.x, r.y + 11.0, 1.0, r.h - 22.0),
+                    0.0,
+                    Paint::Solid(mix(c.button, c.one, 0.25)),
+                );
+                painter.fill_faded(r.inset(3.0), BOX_RADIUS - 3.0, Paint::Solid(c.button_lit), lit);
                 let line = Style::Body.line();
                 painter.text(
                     label,
-                    Rect::new(r.x + SELECT_PAD_X, r.y + (r.h - line) / 2.0, r.w, line),
+                    Rect::new(r.x + 12.0, r.y + (r.h - line) / 2.0, r.w, line),
                     Text::new(Style::Body),
                     Paint::Solid(c.text),
                 );
-                chevron(painter, r, c.text);
+                let (x, y) = (
+                    r.right() - 16.0,
+                    r.y + r.h / 2.0 + if app.format_open { 2.0 } else { -2.0 },
+                );
+                let tip = if app.format_open { -4.0 } else { 4.0 };
+                painter.stroke(
+                    &[(x - 4.0, y), (x, y + tip), (x + 4.0, y)],
+                    false,
+                    Paint::Solid(c.muted),
+                    1.5,
+                );
             }
-            Look::Menu => {
-                painter.fill(r, 6.0, Paint::Solid(c.panel));
-                painter.border(r, 6.0, c.line, false);
-            }
+            Look::Menu => card(painter, c, r, BOX_RADIUS, c.button),
             Look::MenuItem { label, lit } => {
                 if *lit {
-                    painter.fill(r.inset(2.0), 4.0, Paint::Solid(c.line));
+                    let ground = if c.edge.is_some() {
+                        c.one
+                    } else {
+                        mix(c.button, c.one, 0.18)
+                    };
+                    painter.fill(r, BOX_RADIUS - MENU_PAD, Paint::Solid(ground));
                 }
-                let line = Style::Body.line();
-                painter.text(
-                    label,
-                    Rect::new(r.x + BOX_PAD_X - 1.0, r.y + (r.h - line) / 2.0, r.w, line),
-                    Text::new(Style::Body),
-                    Paint::Solid(c.text),
-                );
+                let color = if *lit && c.edge.is_some() { c.on_glow } else { c.text };
+                centered(painter, label, r, Style::Body, color);
             }
             Look::Dot { paused } => {
-                let (cx, cy) = (r.x + DOT / 2.0, r.y + DOT / 2.0);
+                let (x, y) = (r.x + DOT / 2.0, r.y + DOT / 2.0);
+                let color = if *paused { c.muted } else { c.two };
                 if !paused {
-                    painter.circle(cx, cy, DOT / 2.0 + DOT_HALO, Paint::Solid(c.dot_halo));
+                    let halo = [color[0], color[1], color[2], 0.18];
+                    painter.circle(x, y, DOT / 2.0 + DOT_HALO, Paint::Solid(halo));
                 }
-                painter.circle(cx, cy, DOT / 2.0, Paint::Solid(if *paused { c.muted } else { c.dot }));
+                painter.circle(x, y, DOT / 2.0, Paint::Solid(color));
             }
         }
-        if focus.is_some() && element.id == focus {
+        if now.focus.is_some() && element.id == now.focus {
             focus_ring(painter, element, r, c);
         }
     }
-    // A thin scroll bar while the content is taller than the window.
-    if frame.height > view_h {
-        let share = view_h / frame.height;
-        let thumb_h = (view_h * share).max(24.0);
-        let top = (scroll / (frame.height - view_h)) * (view_h - thumb_h);
+    let (w, h) = now.view;
+    if frame.height > h {
+        let thumb_h = (h * h / frame.height).max(24.0);
+        let top = now.scroll / (frame.height - h) * (h - thumb_h);
         painter.fill(
-            Rect::new(view_w - SCROLLBAR - 2.0, top, SCROLLBAR, thumb_h),
+            Rect::new(w - SCROLLBAR - 2.0, top, SCROLLBAR, thumb_h),
             SCROLLBAR / 2.0,
-            Paint::Solid(c.line),
+            Paint::Solid(c.track),
         );
     }
+}
+
+/// A ground for other elements, with an edge where the colours have one.
+fn card(painter: &Painter, c: &Colors, r: Rect, radius: f32, ground: Color) {
+    painter.fill(r, radius, Paint::Solid(ground));
+    if let Some(edge) = c.edge {
+        painter.border(r, radius, edge);
+    }
+}
+
+fn thumb(painter: &Painter, c: &Colors, (x, y): (f32, f32), size: f32, lit: f32) {
+    if lit > 0.0 {
+        let halo = [c.halo[0], c.halo[1], c.halo[2], c.halo[3] * lit];
+        painter.circle(x, y, HALO, Paint::Solid(halo));
+    }
+    painter.circle(x, y, size, Paint::Solid(c.thumb));
+}
+
+/// The waveform as bars: the played ones in the gradient, those up to the pointer a little brighter.
+fn wave(painter: &Painter, c: &Colors, r: Rect, wave: &[f32], fraction: f32, over: Option<f32>) {
+    let bars = ((r.w / WAVE_STEP) as usize).max(1);
+    let played = Rect::new(r.x, r.y, r.w * fraction, r.h);
+    for i in 0..bars {
+        let (from, to) = (i * wave.len() / bars, ((i + 1) * wave.len()).div_ceil(bars));
+        let loud = wave[from.min(wave.len())..to.min(wave.len())]
+            .iter()
+            .copied()
+            .fold(0.0, f32::max);
+        let h = (r.h * loud).max(WAVE_LEAST);
+        let bar = Rect::new(r.x + i as f32 * WAVE_STEP, r.y + (r.h - h) / 2.0, WAVE_BAR, h);
+        let at = (i as f32 + 0.5) / bars as f32;
+        let paint = if at <= fraction {
+            c.filled()
+        } else if over.is_some_and(|over| at <= over) {
+            Paint::Solid(c.wave_lit)
+        } else {
+            Paint::Solid(c.wave)
+        };
+        painter.fill_across(bar, WAVE_BAR / 2.0, paint, played, 1.0);
+    }
+}
+
+/// A square of `side` in the middle of `r`.
+fn middle(r: Rect, side: f32) -> Rect {
+    Rect::new(r.x + (r.w - side) / 2.0, r.y + (r.h - side) / 2.0, side, side)
 }
 
 fn centered(painter: &Painter, text: &str, r: Rect, style: Style, color: Color) {
@@ -1025,26 +1235,35 @@ fn centered(painter: &Painter, text: &str, r: Rect, style: Style, color: Color) 
     );
 }
 
-/// The select's down arrow: Chromium's thin chevron.
-fn chevron(painter: &Painter, r: Rect, color: Color) {
-    let x = r.right() - SELECT_ARROW_RIGHT - SELECT_ARROW_W;
-    let y = r.y + (r.h - SELECT_ARROW_H) / 2.0;
-    let middle = (x + SELECT_ARROW_W / 2.0, y + SELECT_ARROW_H);
-    painter.line((x, y), middle, color, SELECT_ARROW_STROKE);
-    painter.line(middle, (x + SELECT_ARROW_W, y), color, SELECT_ARROW_STROKE);
-}
-
 /// The keyboard focus ring around an element.
 fn focus_ring(painter: &Painter, element: &Element, r: Rect, c: &Colors) {
+    let r = match element.look {
+        // A slider's is around its whole card.
+        Look::Slider { .. } => Rect::new(r.x, r.bottom() - CARD, r.w, CARD),
+        _ => r,
+    };
     let radius = match element.look {
-        Look::Tab { .. } | Look::Play { .. } => r.h / 2.0 + FOCUS_GAP,
-        Look::Slider { .. } => SLIDER_HEIGHT / 2.0,
-        _ => BOX_RADIUS + FOCUS_GAP,
+        Look::Tab { .. } | Look::Play { .. } => r.h / 2.0,
+        Look::Slider { .. } => CARD_RADIUS,
+        Look::Words { .. } => 4.0,
+        _ => BOX_RADIUS,
     };
     let out = FOCUS_GAP + FOCUS_RING;
-    let ring = Rect::new(r.x - out, r.y - out, r.w + 2.0 * out, r.h + 2.0 * out);
-    painter.border(ring, radius + FOCUS_RING, c.glow.0, false);
-    painter.border(ring.inset(1.0), radius + FOCUS_RING - 1.0, c.glow.0, false);
+    let ring = r.inset(-out);
+    painter.border(ring, radius + out, c.one);
+    painter.border(ring.inset(1.0), radius + out - 1.0, c.one);
+}
+
+/// Where the text goes inside the link box, for Windows' edit control.
+pub fn link_text(link: Rect) -> Rect {
+    let line = Style::Body.line();
+    // The arrow button is as wide as the box is high.
+    Rect::new(
+        link.x + LINK_PAD,
+        link.y + (link.h - line) / 2.0,
+        (link.w - LINK_PAD - link.h).max(0.0),
+        line,
+    )
 }
 
 /// A CSS timing curve, `cubic-bezier(p1.0, p1.1, p2.0, p2.1)`, at `t` from 0 to 1.
@@ -1063,40 +1282,37 @@ pub fn bezier(t: f32, p1: (f32, f32), p2: (f32, f32)) -> f32 {
     curve((lo + hi) / 2.0, p1.1, p2.1)
 }
 
-/// CSS's `ease-in-out`.
-fn ease_in_out(t: f32) -> f32 {
-    bezier(t, (0.42, 0.0), (0.58, 1.0))
-}
-
-/// `a` turned `share` of the way into `b`.
-fn mix(a: Color, b: Color, share: f32) -> Color {
-    let s = share.clamp(0.0, 1.0);
-    [0, 1, 2, 3].map(|i| a[i] + (b[i] - a[i]) * s)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn eases_in_and_out() {
-        assert!(ease_in_out(0.0).abs() < 1e-3);
-        assert!((ease_in_out(0.5) - 0.5).abs() < 1e-3);
-        assert!((ease_in_out(1.0) - 1.0).abs() < 1e-3);
-        assert!(ease_in_out(0.1) < 0.1);
-    }
-
-    #[test]
     fn maps_a_pointer_to_a_slider() {
-        let r = Rect::new(100.0, 0.0, 214.0, 20.0);
-        assert_eq!(slider_fraction(r, 107.0), 0.0);
-        assert_eq!(slider_fraction(r, 314.0 - 7.0), 1.0);
-        assert!((slider_fraction(r, 207.0) - 0.5).abs() < 1e-9);
-        assert_eq!(slider_fraction(r, 0.0), 0.0);
+        let element = |look| Element {
+            id: None,
+            rect: Rect::new(100.0, 0.0, 241.0, 20.0),
+            look,
+            name: String::new(),
+            key: "",
+        };
+        let card = element(Look::Slider {
+            fraction: 0.0,
+            tick: None,
+        });
+        let start = 100.0 + CARD_PAD + THUMB;
+        assert_eq!(card.fraction_at(start), 0.0);
+        assert_eq!(card.fraction_at(341.0 - CARD_PAD - THUMB), 1.0);
+        assert!((card.fraction_at(220.5) - 0.5).abs() < 1e-6);
+        assert_eq!(card.fraction_at(0.0), 0.0);
+        let wave = element(Look::Wave {
+            fraction: 0.0,
+            over: None,
+        });
+        assert_eq!((wave.fraction_at(100.0), wave.fraction_at(341.0)), (0.0, 1.0));
     }
 
     #[test]
-    fn writes_values_as_the_page_did() {
+    fn writes_values() {
         assert_eq!(speed_text(0.8), "0.80×");
         assert_eq!(percent(0.35), "35%");
         assert_eq!(percent(0.0), "0%");

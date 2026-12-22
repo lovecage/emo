@@ -1,6 +1,7 @@
 //! emo: slow a song down or speed it up, add reverb, save it (README.md). The window, the sound,
 //! links, export, Spotify mode, updates, and the setup program share this library.
 
+pub mod cover;
 pub mod export;
 pub mod link;
 pub mod live;

@@ -12,7 +12,7 @@ use symphonia::core::errors::Error;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, FormatReader, TrackType};
 use symphonia::core::io::MediaSourceStream;
-use symphonia::core::meta::MetadataOptions;
+use symphonia::core::meta::{MetadataOptions, StandardVisualKey};
 use symphonia::core::packet::Packet;
 
 use super::{windows_decode, Song};
@@ -26,11 +26,13 @@ const OPUS_MAX_FRAMES: usize = 5760;
 pub const UNREADABLE: &str =
     "emo can't read this file. mp3, wav, flac, aac, alac, aiff, ogg and opus files work, and the audio of mp4 and webm videos.";
 
-/// Decodes a whole song. `extension`: the file's extension, a hint for finding its container.
-/// Symphonia reads it; a file it can't read goes to Windows' own decoders.
-pub fn decode(bytes: Vec<u8>, extension: Option<&str>) -> Result<Song, String> {
+/// Decodes a whole song, and gives the cover's picture file if one is in it. `extension`: the
+/// file's extension, a hint for finding its container. Symphonia reads it; a file it can't read
+/// goes to Windows' own decoders.
+pub fn decode(bytes: Vec<u8>, extension: Option<&str>) -> Result<(Song, Option<Vec<u8>>), String> {
     let bytes: Arc<[u8]> = bytes.into();
-    let (rate, planes) = match read(bytes.clone(), extension) {
+    let mut cover = None;
+    let (rate, planes) = match read(bytes.clone(), extension, &mut cover) {
         Some((rate, mut planes)) => {
             if let Some(edit) = mp4_edit(&bytes) {
                 edit.apply(&mut planes, rate);
@@ -43,11 +45,26 @@ pub fn decode(bytes: Vec<u8>, extension: Option<&str>) -> Result<Song, String> {
     if channels.first().is_none_or(Vec::is_empty) {
         return Err(UNREADABLE.into());
     }
-    Ok(Song { rate, channels })
+    Ok((Song { rate, channels }, cover))
+}
+
+/// The front cover among the pictures in a file's tags, else the first picture.
+fn cover_in(format: &mut dyn FormatReader) -> Option<Vec<u8>> {
+    let mut metadata = format.metadata();
+    let tags = metadata.skip_to_latest()?;
+    let pictures = || {
+        let of_tracks = tags.per_track.iter().flat_map(|track| &track.metadata.visuals);
+        tags.media.visuals.iter().chain(of_tracks)
+    };
+    pictures()
+        .find(|picture| picture.usage == Some(StandardVisualKey::FrontCover))
+        .or(pictures().next())
+        .map(|picture| picture.data.to_vec())
 }
 
 /// Symphonia's decoding: the sample rate and the channels, or `None` when it can't read the file.
-fn read(bytes: Arc<[u8]>, extension: Option<&str>) -> Option<(u32, Vec<Vec<f32>>)> {
+/// `cover` gets the picture in it.
+fn read(bytes: Arc<[u8]>, extension: Option<&str>, cover: &mut Option<Vec<u8>>) -> Option<(u32, Vec<Vec<f32>>)> {
     let source = MediaSourceStream::new(Box::new(Cursor::new(bytes)), Default::default());
     let mut hint = Hint::new();
     if let Some(extension) = extension {
@@ -56,6 +73,7 @@ fn read(bytes: Arc<[u8]>, extension: Option<&str>) -> Option<(u32, Vec<Vec<f32>>
     let mut format = symphonia::default::get_probe()
         .probe(&hint, source, FormatOptions::default(), MetadataOptions::default())
         .ok()?;
+    *cover = cover_in(&mut *format);
     let track = format.default_track(TrackType::Audio)?;
     let id = track.id;
     let params = track.codec_params.as_ref().and_then(|p| p.audio())?.clone();
@@ -351,7 +369,8 @@ mod tests {
 
     #[test]
     fn decodes_a_wav() {
-        let song = decode(wav(0.5, 44100), Some("wav")).unwrap();
+        let (song, cover) = decode(wav(0.5, 44100), Some("wav")).unwrap();
+        assert!(cover.is_none());
         assert_eq!(song.rate, 44100);
         assert_eq!(song.channels.len(), 2);
         assert_eq!(song.frames(), 22050);
@@ -401,7 +420,7 @@ mod tests {
                     channels: to_stereo(planes),
                 }
             } else {
-                decode(bytes, extension).unwrap()
+                decode(bytes, extension).unwrap().0
             };
             let took = started.elapsed();
             let output = std::process::Command::new("ffmpeg")

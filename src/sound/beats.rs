@@ -64,6 +64,17 @@ impl Onsets {
     }
 }
 
+/// Where the sound is between two beats.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Beat {
+    /// How far from one beat to the next, 0 to 1.
+    At(f32),
+    /// Before the first beat, after the last, or not listened to long enough to tell.
+    Outside,
+    /// No clear beat.
+    None,
+}
+
 struct Track {
     /// The beats, as steps into the onsets.
     beats: Vec<usize>,
@@ -148,12 +159,16 @@ pub fn of_song(song: &Song) -> Vec<f64> {
         .unwrap_or_default()
 }
 
-/// How far the song is from one beat to the next at `at`, 0 to 1. `None` before the first beat,
-/// after the last, or when there are none.
-pub fn phase(beats: &[f64], at: f64) -> Option<f32> {
+/// Where `at` is among a song's `beats`.
+pub fn at(beats: &[f64], at: f64) -> Beat {
+    if beats.is_empty() {
+        return Beat::None;
+    }
     let next = beats.partition_point(|b| *b <= at);
-    let (last, next) = (*beats.get(next.checked_sub(1)?)?, *beats.get(next)?);
-    Some(((at - last) / (next - last)) as f32)
+    match (next.checked_sub(1).map(|last| beats[last]), beats.get(next)) {
+        (Some(last), Some(next)) => Beat::At(((at - last) / (next - last)) as f32),
+        _ => Beat::Outside,
+    }
 }
 
 /// The beats of sound that arrives as it plays (the spotify tab). It listens to what has played and
@@ -164,6 +179,7 @@ pub struct Listener {
     /// The next frame to listen to.
     at: i64,
     guessed_at: i64,
+    guessed: bool,
     /// A beat, and the time from one to the next, in frames.
     beat: Option<(f64, f64)>,
     /// What a new guess moved the nod by, worn off over the next second.
@@ -177,6 +193,7 @@ impl Default for Listener {
             values: VecDeque::new(),
             at: 0,
             guessed_at: 0,
+            guessed: false,
             beat: None,
             slip: 0.0,
         }
@@ -184,8 +201,8 @@ impl Default for Listener {
 }
 
 impl Listener {
-    /// Listens up to frame `to`, then gives how far the sound is from one beat to the next there.
-    pub fn listen(&mut self, frame: impl Fn(i64) -> [f32; 2], to: f64, rate: f32, dt: f32) -> Option<f32> {
+    /// Listens up to frame `to`, then tells where that is between two beats.
+    pub fn listen(&mut self, frame: impl Fn(i64) -> [f32; 2], to: f64, rate: f32, dt: f32) -> Beat {
         let end = to as i64;
         // Behind, or far ahead: another song or place. What was heard before says nothing here.
         if end < self.at || end - self.at > rate as i64 {
@@ -211,6 +228,7 @@ impl Listener {
         let since = (self.at - self.guessed_at) as f32 / rate;
         if self.values.len() as f32 >= FIRST * steps && since >= AGAIN {
             self.guessed_at = self.at;
+            self.guessed = true;
             let before = self.beat.map(|_| self.raw_phase(to) + self.slip);
             let first = self.at - (self.values.len() * HOP) as i64;
             self.beat = track(self.values.make_contiguous(), steps).map(|found| {
@@ -224,12 +242,16 @@ impl Listener {
             });
         }
         self.slip *= (-3.0 * dt as f64).exp();
-        self.beat?;
-        Some((self.raw_phase(to) + self.slip).rem_euclid(1.0) as f32)
+        match self.beat {
+            Some(_) => Beat::At((self.raw_phase(to) + self.slip).rem_euclid(1.0) as f32),
+            None if self.guessed => Beat::None,
+            None => Beat::Outside,
+        }
     }
 
     fn raw_phase(&self, at: f64) -> f64 {
-        self.beat.map_or(0.0, |(beat, pace)| ((at - beat) / pace).rem_euclid(1.0))
+        self.beat
+            .map_or(0.0, |(beat, pace)| ((at - beat) / pace).rem_euclid(1.0))
     }
 }
 
@@ -301,11 +323,11 @@ mod tests {
     #[test]
     fn tells_how_far_the_next_beat_is() {
         let beats = [1.0, 2.0, 4.0];
-        assert_eq!(phase(&beats, 0.5), None);
-        assert_eq!(phase(&beats, 1.25), Some(0.25));
-        assert_eq!(phase(&beats, 3.0), Some(0.5));
-        assert_eq!(phase(&beats, 4.0), None);
-        assert_eq!(phase(&[], 1.0), None);
+        assert_eq!(super::at(&beats, 0.5), Beat::Outside);
+        assert_eq!(super::at(&beats, 1.25), Beat::At(0.25));
+        assert_eq!(super::at(&beats, 3.0), Beat::At(0.5));
+        assert_eq!(super::at(&beats, 4.0), Beat::Outside);
+        assert_eq!(super::at(&[], 1.0), Beat::None);
     }
 
     #[test]
@@ -318,20 +340,23 @@ mod tests {
         let mut heard = 0;
         for i in 0..15 * 60 {
             let at = i as f64 / 60.0;
-            let phase = listener.listen(frame, at * RATE as f64, RATE as f32, 1.0 / 60.0);
+            let beat = listener.listen(frame, at * RATE as f64, RATE as f32, 1.0 / 60.0);
             if at < 2.0 {
-                assert_eq!(phase, None);
+                assert_eq!(beat, Beat::Outside);
             }
             // Settled: within 60 ms of the drum.
             if at > 8.0 {
                 let truth = ((at - start) * bpm / 60.0).rem_euclid(1.0);
-                let off = phase.unwrap() as f64 - truth;
+                let Beat::At(phase) = beat else {
+                    panic!("no beat at {at}")
+                };
+                let off = phase as f64 - truth;
                 assert!((off - off.round()).abs() * 60.0 / bpm < 0.06, "at {at}: {off}");
                 heard += 1;
             }
         }
         assert!(heard > 400);
         // A jump back starts it over.
-        assert_eq!(listener.listen(frame, 100.0, RATE as f32, 1.0 / 60.0), None);
+        assert_eq!(listener.listen(frame, 100.0, RATE as f32, 1.0 / 60.0), Beat::Outside);
     }
 }

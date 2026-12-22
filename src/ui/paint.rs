@@ -1,25 +1,26 @@
-//! Drawing with Direct2D and DirectWrite: the window's colours, its text styles, and the shapes the
-//! old page drew with CSS. Sizes are in device-independent pixels; the render target scales them to
-//! the window's DPI.
+//! Drawing with Direct2D and DirectWrite: colours, text styles, shapes, pictures and icons. Sizes
+//! are in device-independent pixels; the render target scales them to the window's DPI.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use windows::core::{Interface, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN,
-    D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_F, D2D_SIZE_U,
+    D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED,
+    D2D1_FIGURE_END_OPEN, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_F, D2D_SIZE_U,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateFactory, ID2D1DCRenderTarget, ID2D1Factory1, ID2D1HwndRenderTarget, ID2D1LinearGradientBrush,
-    ID2D1PathGeometry, ID2D1RenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-    D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE, D2D1_ARC_SIZE_SMALL, D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_ROUND,
-    D2D1_DASH_STYLE_CUSTOM, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP,
-    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA_2_2, D2D1_HWND_RENDER_TARGET_PROPERTIES,
-    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_LINE_JOIN_MITER, D2D1_LINE_JOIN_ROUND, D2D1_PRESENT_OPTIONS_NONE,
+    D2D1CreateFactory, ID2D1Bitmap, ID2D1Brush, ID2D1DCRenderTarget, ID2D1DeviceContext, ID2D1Factory1,
+    ID2D1HwndRenderTarget, ID2D1LinearGradientBrush, ID2D1PathGeometry, ID2D1RenderTarget, ID2D1SolidColorBrush,
+    ID2D1StrokeStyle, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE, D2D1_ARC_SIZE_SMALL,
+    D2D1_BITMAP_PROPERTIES, D2D1_CAP_STYLE_ROUND, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_ELLIPSE,
+    D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA_2_2, D2D1_HWND_RENDER_TARGET_PROPERTIES,
+    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_LINE_JOIN_ROUND, D2D1_PRESENT_OPTIONS_NONE,
     D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES1,
-    D2D1_STROKE_TRANSFORM_TYPE_NORMAL, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
+    D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, D2D1_TEXT_ANTIALIAS_MODE_DEFAULT,
+    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteFontCollection, IDWriteInlineObject, IDWriteTextFormat,
@@ -34,8 +35,12 @@ use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::HDC;
 use windows_numerics::{Matrix3x2, Vector2};
 
+use crate::cover::Cover;
+
 /// Straight-alpha RGBA.
 pub type Color = [f32; 4];
+
+pub const WHITE: Color = [1.0; 4];
 
 pub const fn rgb(hex: u32) -> Color {
     rgba(hex, 1.0)
@@ -50,12 +55,20 @@ pub const fn rgba(hex: u32, alpha: f32) -> Color {
     ]
 }
 
-/// What a shape or text is filled with.
+/// `a` turned `share` of the way into `b`.
+pub fn mix(a: Color, b: Color, share: f32) -> Color {
+    let s = share.clamp(0.0, 1.0);
+    [0, 1, 2, 3].map(|i| a[i] + (b[i] - a[i]) * s)
+}
+
+/// What a shape or text is filled with. A gradient spans the shape's own box.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Paint {
     Solid(Color),
-    /// The accent gradient, left to right across the shape's own box.
-    Glow,
+    /// From the left edge to the right.
+    Across(Color, Color),
+    /// From the top left corner to the bottom right.
+    Corner(Color, Color),
 }
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
@@ -107,55 +120,92 @@ impl Rect {
     }
 }
 
-/// The text styles: size, weight and line height as the page's CSS set them.
+/// The text styles: a size, a weight and a line height each.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Style {
     /// The "emo" logo.
     Logo,
+    /// The big line under the rings while no song is in.
+    Headline,
+    /// A song's title.
+    Title,
     Body,
     BodyBold,
-    Title,
-    /// The spotify tab's "open spotify and play a song".
-    Heading,
     Small,
     SmallBold,
     Tiny,
     TinyBold,
+    /// emo's version.
+    Micro,
 }
 
 impl Style {
+    const ALL: [Style; 10] = [
+        Style::Logo,
+        Style::Headline,
+        Style::Title,
+        Style::Body,
+        Style::BodyBold,
+        Style::Small,
+        Style::SmallBold,
+        Style::Tiny,
+        Style::TinyBold,
+        Style::Micro,
+    ];
+
     pub fn size(self) -> f32 {
         match self {
-            Style::Logo => 40.0,
+            Style::Logo => 32.0,
+            Style::Headline => 30.0,
+            Style::Title => 24.0,
             Style::Body | Style::BodyBold => 14.0,
-            Style::Title => 16.0,
-            Style::Heading => 15.0,
             Style::Small | Style::SmallBold => 13.0,
             Style::Tiny | Style::TinyBold => 12.0,
+            Style::Micro => 11.0,
         }
     }
 
     fn weight(self) -> DWRITE_FONT_WEIGHT {
         match self {
-            Style::Logo | Style::Heading => DWRITE_FONT_WEIGHT_BOLD,
-            Style::BodyBold | Style::Title | Style::SmallBold | Style::TinyBold => DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            Style::Logo => DWRITE_FONT_WEIGHT_BOLD,
+            Style::Headline | Style::Title | Style::BodyBold | Style::SmallBold | Style::TinyBold => {
+                DWRITE_FONT_WEIGHT_SEMI_BOLD
+            }
             _ => DWRITE_FONT_WEIGHT_NORMAL,
         }
     }
 
-    /// The height of one line: 1.4 times the size, as the page's `line-height`.
+    /// The sizes drawn in the font's display cut, whose letters sit closer.
+    fn large(self) -> bool {
+        matches!(self, Style::Logo | Style::Headline | Style::Title)
+    }
+
+    /// The height of one line.
     pub fn line(self) -> f32 {
-        (self.size() * LINE_HEIGHT * 100.0).round() / 100.0
+        let height = if self.large() { LARGE_LINE } else { LINE };
+        (self.size() * height * 100.0).round() / 100.0
+    }
+
+    /// The space added between letters, as a fraction of the size.
+    fn spacing(self) -> f32 {
+        match self {
+            Style::Logo => -0.044,
+            Style::Headline => -0.017,
+            Style::Title => -0.012,
+            _ => 0.0,
+        }
     }
 }
 
-/// Line height as a multiple of the font size.
-const LINE_HEIGHT: f32 = 1.4;
-/// The window's font, and the one used where it's missing (Windows 10).
+/// Line heights as multiples of the font size.
+const LINE: f32 = 1.4;
+const LARGE_LINE: f32 = 1.25;
+/// The window's font in its two cuts, and the one used where it's missing (Windows 10).
 const FONT: &str = "Segoe UI Variable Text";
+const FONT_LARGE: &str = "Segoe UI Variable Display";
 const FONT_FALLBACK: &str = "Segoe UI";
-/// The logo's letter spacing, as a fraction of its size.
-const LOGO_SPACING: f32 = -0.05;
+/// Brushes kept; a colour change makes new ones every frame.
+const BRUSHES: usize = 256;
 
 /// How a text is laid out.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -197,10 +247,13 @@ pub enum Icon {
     Speaker,
     Play,
     Pause,
+    Arrow,
 }
 
 impl Icon {
-    /// The page's SVG paths, in a 24-unit box: the parts filled, then the parts stroked.
+    const ALL: [Icon; 5] = [Icon::Folder, Icon::Speaker, Icon::Play, Icon::Pause, Icon::Arrow];
+
+    /// SVG paths in a 24-unit box: the parts filled, then the parts stroked.
     fn paths(self) -> (&'static str, &'static str) {
         match self {
             Icon::Folder => ("", "M3 7h6l2 2h10v10H3z"),
@@ -210,6 +263,7 @@ impl Icon {
             ),
             Icon::Play => ("M8 5.5v13l10.5-6.5z", ""),
             Icon::Pause => ("M7 5h3.5v14H7zM13.5 5H17v14h-3.5z", ""),
+            Icon::Arrow => ("", "M4 12h16M13.5 5.5l6.5 6.5l-6.5 6.5"),
         }
     }
 }
@@ -218,11 +272,22 @@ impl Icon {
 const ICON_BOX: f32 = 24.0;
 
 enum Target {
+    /// The installer's window.
     Window(ID2D1HwndRenderTarget),
+    /// One of the installer's controls, which Windows asks emo to paint.
     Context(ID2D1DCRenderTarget),
+    /// emo's window (gpu.rs).
+    Device(ID2D1DeviceContext),
 }
 
-/// An opaque target, so text gets ClearType, as Chromium drew it.
+/// A font family, and its ascent and descent as fractions of its size, to centre a line's letters.
+struct Font {
+    family: HSTRING,
+    ascent: f32,
+    descent: f32,
+}
+
+/// An opaque target, so text gets ClearType.
 fn properties(dpi: f32) -> D2D1_RENDER_TARGET_PROPERTIES {
     D2D1_RENDER_TARGET_PROPERTIES {
         r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
@@ -248,84 +313,96 @@ struct LayoutKey {
 pub struct Painter {
     d2d: ID2D1Factory1,
     dwrite: IDWriteFactory,
-    family: HSTRING,
-    /// The font's ascent and descent as fractions of its size, to place lines as CSS does.
-    ascent: f32,
-    descent: f32,
+    font: Font,
+    font_large: Font,
     formats: HashMap<(Style, bool), (IDWriteTextFormat, IDWriteInlineObject)>,
     tabular: IDWriteTypography,
-    dash: ID2D1StrokeStyle,
     round: ID2D1StrokeStyle,
     icons: HashMap<Icon, (Option<ID2D1PathGeometry>, Option<ID2D1PathGeometry>)>,
-    /// The render target and what lives on it: a window's, or a device context's for a control
-    /// that Windows asks emo to paint.
+    /// The render target and what lives on it.
     target: Option<Target>,
+    dpi: f32,
     brushes: RefCell<HashMap<[u32; 4], ID2D1SolidColorBrush>>,
-    glow: Option<ID2D1LinearGradientBrush>,
-    pub glow_colors: (Color, Color),
-    /// Text layouts, kept while they're drawn every frame.
+    gradients: RefCell<HashMap<[u32; 8], ID2D1LinearGradientBrush>>,
+    /// The cover last drawn, at the size it was drawn in pixels.
+    picture: RefCell<Option<(Arc<Cover>, u32, ID2D1Bitmap)>>,
+    /// Text layouts, kept while every frame with text in it draws them.
     layouts: RefCell<HashMap<LayoutKey, (IDWriteTextLayout, u64)>>,
     frame: Cell<u64>,
+    drew_text: Cell<bool>,
 }
 
 impl Painter {
-    pub fn new(glow_colors: (Color, Color)) -> windows::core::Result<Painter> {
+    pub fn new() -> windows::core::Result<Painter> {
         unsafe {
             let d2d: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
             let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
-            let (family, ascent, descent) = font(&dwrite)?;
+            let (font, font_large) = (font(&dwrite, FONT)?, font(&dwrite, FONT_LARGE)?);
             let tabular = dwrite.CreateTypography()?;
             tabular.AddFontFeature(DWRITE_FONT_FEATURE {
                 nameTag: DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,
                 parameter: 1,
             })?;
-            let stroke = |cap, join, dashes: Option<&[f32]>| {
-                d2d.CreateStrokeStyle(
+            let round = d2d
+                .CreateStrokeStyle(
                     &D2D1_STROKE_STYLE_PROPERTIES1 {
-                        transformType: D2D1_STROKE_TRANSFORM_TYPE_NORMAL,
-                        startCap: cap,
-                        endCap: cap,
-                        dashCap: D2D1_CAP_STYLE_FLAT,
-                        lineJoin: join,
+                        startCap: D2D1_CAP_STYLE_ROUND,
+                        endCap: D2D1_CAP_STYLE_ROUND,
+                        dashCap: D2D1_CAP_STYLE_ROUND,
+                        lineJoin: D2D1_LINE_JOIN_ROUND,
                         miterLimit: 10.0,
-                        dashStyle: if dashes.is_some() {
-                            D2D1_DASH_STYLE_CUSTOM
-                        } else {
-                            Default::default()
-                        },
-                        dashOffset: 0.0,
+                        ..Default::default()
                     },
-                    dashes,
-                )
-            };
-            // A 1 px dashed border: 3 px dashes, 3 px gaps.
-            let dash = stroke(D2D1_CAP_STYLE_FLAT, D2D1_LINE_JOIN_MITER, Some(&[3.0, 3.0]))?.into();
-            let round = stroke(D2D1_CAP_STYLE_ROUND, D2D1_LINE_JOIN_ROUND, None)?.into();
+                    None,
+                )?
+                .into();
             let mut painter = Painter {
                 d2d,
                 dwrite,
-                family,
-                ascent,
-                descent,
+                font,
+                font_large,
                 formats: HashMap::new(),
                 tabular,
-                dash,
                 round,
                 icons: HashMap::new(),
                 target: None,
+                dpi: 96.0,
                 brushes: RefCell::new(HashMap::new()),
-                glow: None,
-                glow_colors,
+                gradients: RefCell::new(HashMap::new()),
+                picture: RefCell::new(None),
                 layouts: RefCell::new(HashMap::new()),
                 frame: Cell::new(0),
+                drew_text: Cell::new(false),
             };
-            for icon in [Icon::Folder, Icon::Speaker, Icon::Play, Icon::Pause] {
+            for icon in Icon::ALL {
                 let (fill, stroke) = icon.paths();
                 let geometry = (painter.path(fill)?, painter.path(stroke)?);
                 painter.icons.insert(icon, geometry);
             }
+            for style in Style::ALL {
+                painter.format(style, false)?;
+                painter.format(style, true)?;
+            }
             Ok(painter)
         }
+    }
+
+    /// The factory emo's own device is made from (gpu.rs).
+    pub fn factory(&self) -> &ID2D1Factory1 {
+        &self.d2d
+    }
+
+    /// Starts drawing on `context`'s own target.
+    pub fn begin_on(&mut self, context: &ID2D1DeviceContext, dpi: f32) {
+        if !matches!(&self.target, Some(Target::Device(now)) if now == context) {
+            self.set_target(Some(Target::Device(context.clone())));
+        }
+        self.start(dpi);
+    }
+
+    /// Lets go of the target and everything made on it.
+    pub fn forget(&mut self) {
+        self.set_target(None);
     }
 
     /// Starts a frame on `hwnd`'s client area of `size` pixels at `dpi`. Returns false when there
@@ -345,7 +422,7 @@ impl Painter {
                     },
                 );
                 let Ok(target) = made else { return false };
-                self.set_target(Target::Window(target));
+                self.set_target(Some(Target::Window(target)));
             }
             let Some(Target::Window(target)) = &self.target else {
                 return false;
@@ -358,7 +435,8 @@ impl Painter {
                 });
             }
         }
-        self.start(dpi)
+        self.start(dpi);
+        true
     }
 
     /// Starts a frame on a device context, over `rect` in its pixels.
@@ -368,7 +446,7 @@ impl Painter {
                 let Ok(target) = self.d2d.CreateDCRenderTarget(&properties(dpi)) else {
                     return false;
                 };
-                self.set_target(Target::Context(target));
+                self.set_target(Some(Target::Context(target)));
             }
             let Some(Target::Context(target)) = &self.target else {
                 return false;
@@ -377,109 +455,117 @@ impl Painter {
                 return false;
             }
         }
-        self.start(dpi)
-    }
-
-    fn set_target(&mut self, target: Target) {
-        self.target = Some(target);
-        self.brushes.borrow_mut().clear();
-        self.glow = None;
-    }
-
-    fn start(&mut self, dpi: f32) -> bool {
-        unsafe {
-            let target = self.target();
-            target.SetDpi(dpi, dpi);
-            if self.glow.is_none() {
-                let stops = [
-                    D2D1_GRADIENT_STOP {
-                        position: 0.0,
-                        color: color(self.glow_colors.0),
-                    },
-                    D2D1_GRADIENT_STOP {
-                        position: 1.0,
-                        color: color(self.glow_colors.1),
-                    },
-                ];
-                let Ok(collection) =
-                    target.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
-                else {
-                    return false;
-                };
-                let glow = target
-                    .CreateLinearGradientBrush(
-                        &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                            startPoint: Vector2::new(0.0, 0.0),
-                            endPoint: Vector2::new(1.0, 0.0),
-                        },
-                        None,
-                        &collection,
-                    )
-                    .ok();
-                self.glow = glow;
-            }
-            let target = self.target();
-            target.BeginDraw();
-            target.SetTransform(&Matrix3x2::identity());
-        }
-        self.frame.set(self.frame.get() + 1);
+        self.start(dpi);
         true
     }
 
-    /// Ends the frame. A lost device drops the target, to be made again next frame.
-    pub fn end(&mut self) {
-        if self.target.is_none() {
-            return;
-        }
-        if unsafe { self.target().EndDraw(None, None) }.is_err() {
-            self.target = None;
-        }
-        // Layouts not drawn this frame go.
-        let frame = self.frame.get();
-        self.layouts.borrow_mut().retain(|_, (_, used)| *used + 1 >= frame);
+    fn set_target(&mut self, target: Option<Target>) {
+        self.target = target;
+        self.brushes.borrow_mut().clear();
+        self.gradients.borrow_mut().clear();
+        *self.picture.borrow_mut() = None;
     }
 
-    /// New gradient colours, for a change of contrast theme.
-    pub fn set_glow(&mut self, colors: (Color, Color)) {
-        self.glow_colors = colors;
-        self.glow = None;
+    fn start(&mut self, dpi: f32) {
+        self.dpi = dpi;
+        let gray = matches!(self.target, Some(Target::Device(_)));
+        let target = self.target();
+        unsafe {
+            target.SetDpi(dpi, dpi);
+            // ClearType needs an opaque ground, and the controls are drawn on a clear one.
+            target.SetTextAntialiasMode(if gray {
+                D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE
+            } else {
+                D2D1_TEXT_ANTIALIAS_MODE_DEFAULT
+            });
+            target.BeginDraw();
+            target.SetTransform(&Matrix3x2::identity());
+        }
+    }
+
+    /// Ends the frame. False when the device was lost: the target is gone, to be made again.
+    pub fn end(&mut self) -> bool {
+        if self.target.is_none() {
+            return false;
+        }
+        let done = unsafe { self.target().EndDraw(None, None) }.is_ok();
+        if !done {
+            self.forget();
+        }
+        if self.brushes.borrow().len() > BRUSHES {
+            self.brushes.borrow_mut().clear();
+        }
+        if self.gradients.borrow().len() > BRUSHES {
+            self.gradients.borrow_mut().clear();
+        }
+        // Layouts not drawn in this frame go. A frame without any text keeps them.
+        if self.drew_text.take() {
+            let frame = self.frame.get();
+            self.layouts.borrow_mut().retain(|_, (_, used)| *used >= frame);
+            self.frame.set(frame + 1);
+        }
+        done
     }
 
     fn target(&self) -> &ID2D1RenderTarget {
         match self.target.as_ref().expect("drawing happens between begin and end") {
             Target::Window(t) => t,
             Target::Context(t) => t,
+            Target::Device(t) => t,
         }
     }
 
     fn solid(&self, color: Color) -> ID2D1SolidColorBrush {
         let key = color.map(f32::to_bits);
-        self.brushes
+        let brush = self
+            .brushes
             .borrow_mut()
             .entry(key)
             .or_insert_with(|| unsafe { self.target().CreateSolidColorBrush(&self::color(color), None).unwrap() })
-            .clone()
+            .clone();
+        // The last one to draw with it may have faded it.
+        unsafe { brush.SetOpacity(1.0) };
+        brush
     }
 
     /// The brush for `paint` over `rect`, at `opacity`.
-    fn brush(
-        &self,
-        paint: Paint,
-        rect: Rect,
-        opacity: f32,
-    ) -> windows::core::Result<windows::Win32::Graphics::Direct2D::ID2D1Brush> {
+    fn brush(&self, paint: Paint, rect: Rect, opacity: f32) -> windows::core::Result<ID2D1Brush> {
+        let (from, to, end) = match paint {
+            Paint::Solid(c) => {
+                let brush = self.solid(c);
+                unsafe { brush.SetOpacity(opacity) };
+                return brush.cast();
+            }
+            Paint::Across(from, to) => (from, to, (rect.right(), rect.y)),
+            Paint::Corner(from, to) => (from, to, (rect.right(), rect.bottom())),
+        };
+        let key: [u32; 8] = std::array::from_fn(|i| if i < 4 { from[i] } else { to[i - 4] }.to_bits());
+        let made = self.gradients.borrow().get(&key).cloned();
+        let brush = match made {
+            Some(brush) => brush,
+            None => {
+                let brush = self.gradient(from, to)?;
+                self.gradients.borrow_mut().insert(key, brush.clone());
+                brush
+            }
+        };
         unsafe {
-            let brush: windows::Win32::Graphics::Direct2D::ID2D1Brush = match paint {
-                Paint::Solid(c) => self.solid(c).cast()?,
-                Paint::Glow => {
-                    let glow = self.glow.as_ref().ok_or(windows::core::Error::empty())?;
-                    glow.SetStartPoint(Vector2::new(rect.x, rect.y));
-                    glow.SetEndPoint(Vector2::new(rect.right(), rect.y));
-                    glow.cast()?
-                }
-            };
+            brush.SetStartPoint(Vector2::new(rect.x, rect.y));
+            brush.SetEndPoint(Vector2::new(end.0, end.1));
             brush.SetOpacity(opacity);
-            Ok(brush)
+        }
+        brush.cast()
+    }
+
+    fn gradient(&self, from: Color, to: Color) -> windows::core::Result<ID2D1LinearGradientBrush> {
+        let stops = [(0.0, from), (1.0, to)].map(|(position, c)| D2D1_GRADIENT_STOP {
+            position,
+            color: color(c),
+        });
+        unsafe {
+            let target = self.target();
+            let stops = target.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
+            target.CreateLinearGradientBrush(&D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES::default(), None, &stops)
         }
     }
 
@@ -513,8 +599,8 @@ impl Painter {
         };
     }
 
-    /// A 1 px border inside `rect`, solid or dashed.
-    pub fn border(&self, rect: Rect, radius: f32, color: Color, dashed: bool) {
+    /// A 1 px border inside `rect`.
+    pub fn border(&self, rect: Rect, radius: f32, color: Color) {
         let inner = rect.inset(0.5);
         let radius = (radius - 0.5).max(0.0).min(inner.w / 2.0).min(inner.h / 2.0);
         unsafe {
@@ -526,7 +612,7 @@ impl Painter {
                 },
                 &self.solid(color),
                 1.0,
-                if dashed { Some(&self.dash) } else { None },
+                None,
             )
         };
     }
@@ -546,6 +632,87 @@ impl Painter {
                 &brush,
             )
         };
+    }
+
+    /// Draws everything after this through `place`.
+    pub fn place(&self, place: Matrix3x2) {
+        unsafe { self.target().SetTransform(&place) };
+    }
+
+    /// The outline through `points`.
+    fn outline(&self, points: &[(f32, f32)], closed: bool) -> windows::core::Result<ID2D1PathGeometry> {
+        let points: Vec<Vector2> = points.iter().map(|p| Vector2::new(p.0, p.1)).collect();
+        unsafe {
+            let geometry = self.d2d.CreatePathGeometry()?;
+            let sink = geometry.Open()?;
+            let (begin, end) = if closed {
+                (D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED)
+            } else {
+                (D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN)
+            };
+            sink.BeginFigure(points[0], begin);
+            sink.AddLines(&points[1..]);
+            sink.EndFigure(end);
+            sink.Close()?;
+            geometry.cast()
+        }
+    }
+
+    pub fn polygon(&self, points: &[(f32, f32)], paint: Paint) {
+        let box_ = bounds(points);
+        if let (Ok(shape), Ok(brush)) = (self.outline(points, true), self.brush(paint, box_, 1.0)) {
+            unsafe { self.target().FillGeometry(&shape, &brush, None) };
+        }
+    }
+
+    /// A line through `points`, with round ends and corners.
+    pub fn stroke(&self, points: &[(f32, f32)], closed: bool, paint: Paint, width: f32) {
+        let box_ = bounds(points);
+        if let (Ok(shape), Ok(brush)) = (self.outline(points, closed), self.brush(paint, box_, 1.0)) {
+            unsafe { self.target().DrawGeometry(&shape, &brush, width, &self.round) };
+        }
+    }
+
+    /// `cover` in `rect`, scaled to its exact pixels first, so it's sharp at any size.
+    pub fn picture(&self, cover: &Arc<Cover>, rect: Rect, radius: f32) {
+        let side = (rect.w * self.dpi / 96.0).round().max(1.0) as u32;
+        let mut kept = self.picture.borrow_mut();
+        if !matches!(&*kept, Some((c, s, _)) if Arc::ptr_eq(c, cover) && *s == side) {
+            let size = D2D_SIZE_U {
+                width: side,
+                height: side,
+            };
+            let properties = D2D1_BITMAP_PROPERTIES {
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_IGNORE,
+                },
+                dpiX: 96.0,
+                dpiY: 96.0,
+            };
+            let pixels = cover.scaled(side as usize);
+            let made = unsafe {
+                self.target()
+                    .CreateBitmap(size, Some(pixels.as_ptr() as *const _), side * 4, &properties)
+            };
+            *kept = made.ok().map(|bitmap| (cover.clone(), side, bitmap));
+        }
+        let Some((_, _, bitmap)) = &*kept else { return };
+        let scale = rect.w / side as f32;
+        unsafe {
+            let Ok(brush) = self.target().CreateBitmapBrush(bitmap, None, None) else {
+                return;
+            };
+            brush.SetTransform(&(Matrix3x2::scale(scale, scale) * Matrix3x2::translation(rect.x, rect.y)));
+            self.target().FillRoundedRectangle(
+                &D2D1_ROUNDED_RECT {
+                    rect: rect.d2d(),
+                    radiusX: radius,
+                    radiusY: radius,
+                },
+                &brush,
+            );
+        }
     }
 
     /// Draws `icon` in `rect`, filled and stroked with `color`.
@@ -601,10 +768,11 @@ impl Painter {
         let Some(made) = self.layout(text, layout, rect.w) else {
             return;
         };
+        self.drew_text.set(true);
         let box_ = match paint {
-            // The gradient spans the text's own width.
-            Paint::Glow => Rect::new(rect.x, rect.y, self.measure(text, layout, rect.w).0, rect.h),
             Paint::Solid(_) => rect,
+            // The gradient spans the text's own width.
+            _ => Rect::new(rect.x, rect.y, self.measure(text, layout, rect.w).0, rect.h),
         };
         let Ok(brush) = self.brush(paint, box_, opacity) else {
             return;
@@ -619,11 +787,18 @@ impl Painter {
         };
     }
 
-    /// How far below a line's top its baseline sits: lines as CSS places them, the font's
-    /// height centred in the line.
+    fn font(&self, style: Style) -> &Font {
+        if style.large() {
+            &self.font_large
+        } else {
+            &self.font
+        }
+    }
+
+    /// How far below a line's top its baseline sits: the font's height is centred in the line.
     pub fn baseline(&self, style: Style) -> f32 {
-        let size = style.size();
-        (style.line() - (self.ascent + self.descent) * size) / 2.0 + self.ascent * size
+        let (size, font) = (style.size(), self.font(style));
+        (style.line() - (font.ascent + font.descent) * size) / 2.0 + font.ascent * size
     }
 
     /// The width and height `text` takes, within `width`.
@@ -642,12 +817,9 @@ impl Painter {
     }
 
     fn format(&mut self, style: Style, wrap: bool) -> windows::core::Result<()> {
-        if self.formats.contains_key(&(style, wrap)) {
-            return Ok(());
-        }
         unsafe {
             let format = self.dwrite.CreateTextFormat(
-                &self.family,
+                &self.font(style).family,
                 None::<&IDWriteFontCollection>,
                 style.weight(),
                 DWRITE_FONT_STYLE_NORMAL,
@@ -665,25 +837,6 @@ impl Painter {
             self.formats.insert((style, wrap), (format, sign));
         }
         Ok(())
-    }
-
-    /// Makes the formats every style needs; called once, before any drawing.
-    pub fn prepare(&mut self) {
-        for style in [
-            Style::Logo,
-            Style::Body,
-            Style::BodyBold,
-            Style::Title,
-            Style::Heading,
-            Style::Small,
-            Style::SmallBold,
-            Style::Tiny,
-            Style::TinyBold,
-        ] {
-            for wrap in [false, true] {
-                let _ = self.format(style, wrap);
-            }
-        }
     }
 
     fn layout(&self, text: &str, layout: Text, width: f32) -> Option<IDWriteTextLayout> {
@@ -733,9 +886,10 @@ impl Painter {
             if layout.underline {
                 let _ = made.SetUnderline(true, all);
             }
-            if layout.style == Style::Logo {
+            if layout.style.spacing() != 0.0 {
                 if let Ok(spaced) = made.cast::<IDWriteTextLayout1>() {
-                    let _ = spaced.SetCharacterSpacing(0.0, LOGO_SPACING * Style::Logo.size(), 0.0, all);
+                    let added = layout.style.spacing() * layout.style.size();
+                    let _ = spaced.SetCharacterSpacing(0.0, added, 0.0, all);
                 }
             }
             self.layouts.borrow_mut().insert(key, (made.clone(), frame));
@@ -843,13 +997,22 @@ fn color(c: Color) -> D2D1_COLOR_F {
     }
 }
 
-/// The window's font family, and its ascent and descent as fractions of its size.
-fn font(dwrite: &IDWriteFactory) -> windows::core::Result<(HSTRING, f32, f32)> {
+/// The box around `points`.
+fn bounds(points: &[(f32, f32)]) -> Rect {
+    let start = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    let (left, top, right, bottom) = points
+        .iter()
+        .fold(start, |b, p| (b.0.min(p.0), b.1.min(p.1), b.2.max(p.0), b.3.max(p.1)));
+    Rect::new(left, top, right - left, bottom - top)
+}
+
+/// The font called `name`, or the fallback.
+fn font(dwrite: &IDWriteFactory, name: &str) -> windows::core::Result<Font> {
     unsafe {
         let mut fonts = None;
         dwrite.GetSystemFontCollection(&mut fonts, false)?;
         let fonts = fonts.ok_or(windows::core::Error::empty())?;
-        for name in [FONT, FONT_FALLBACK] {
+        for name in [name, FONT_FALLBACK] {
             let family = HSTRING::from(name);
             let (mut index, mut exists) = (0u32, false.into());
             fonts.FindFamilyName(PCWSTR(family.as_ptr()), &mut index, &mut exists)?;
@@ -864,10 +1027,18 @@ fn font(dwrite: &IDWriteFactory) -> windows::core::Result<(HSTRING, f32, f32)> {
             let mut metrics = DWRITE_FONT_METRICS::default();
             font.GetMetrics(&mut metrics);
             let em = metrics.designUnitsPerEm as f32;
-            return Ok((family, metrics.ascent as f32 / em, metrics.descent as f32 / em));
+            return Ok(Font {
+                family,
+                ascent: metrics.ascent as f32 / em,
+                descent: metrics.descent as f32 / em,
+            });
         }
         // No Segoe UI at all: DirectWrite falls back on its own.
-        Ok((HSTRING::from(FONT_FALLBACK), 1.08, 0.25))
+        Ok(Font {
+            family: HSTRING::from(FONT_FALLBACK),
+            ascent: 1.08,
+            descent: 0.25,
+        })
     }
 }
 

@@ -8,26 +8,33 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Instant;
 
+use super::stage::{Clock, Sound, Stage};
+use super::view::{Bar, Id};
 use super::window::{Notifier, Win};
+use crate::cover::{Cover, Palette};
 use crate::export::{self, Format};
 use crate::link::{self, Fetches};
 use crate::live::{self, Live, LIVE_LEAD_MAX};
+use crate::sound::beats::{self, Beat, Listener};
 use crate::sound::decode::decode;
 use crate::sound::live::Ring;
 use crate::sound::player::Player;
 use crate::sound::render::{render, Effects};
-use crate::sound::{Song, SPEED_MAX, SPEED_MIN};
+use crate::sound::{waveform, Song, SPEED_MAX, SPEED_MIN};
 use crate::update;
 
-use super::view::Id;
-
-/// Where the song tab's volume is remembered between launches, in emo's app-data folder.
+/// Where each tab's volume is remembered between launches, in emo's app-data folder.
 const VOLUME_FILE: &str = "volume";
+const LIVE_VOLUME_FILE: &str = "live-volume";
 /// The spotify tab's speed stops at 1×: emo can't play Spotify's sound before Spotify does.
 const LIVE_SPEED_MAX: f64 = 1.0;
-/// The drop zone's hover fade and the progress bar's growth, in seconds, as the page's CSS had them.
-const DROP_FADE: f32 = 0.15;
+/// The seconds an element takes to light up under the pointer, and the progress bar to grow.
+const LIGHT: f32 = 0.12;
 const BAR_GROWTH: f32 = 0.2;
+/// The parts of a song measured for its waveform: more than the window has room for.
+const WAVE_PARTS: usize = 1024;
+/// Spotify's sound has stopped once the player hasn't moved on for this many seconds.
+const LIVE_STALL: f32 = 0.1;
 /// How often the spotify tab's "behind" line is brought up to date, in seconds.
 pub const LIVE_TICK: f64 = 0.25;
 /// What a slider's arrow keys move it by, as a share of its range.
@@ -54,13 +61,36 @@ pub enum Event {
     },
     Decoded {
         request: u64,
-        result: Result<Song, String>,
+        result: Result<Loaded, String>,
         names: Names,
+    },
+    /// The cover of the link `request` loads.
+    Cover {
+        request: u64,
+        cover: Option<Arc<Cover>>,
+    },
+    /// The beats of the song `request` loaded, which take a moment longer than the song.
+    Beats {
+        request: u64,
+        beats: Vec<f64>,
     },
     ExportProgress(f64),
     ExportSaving,
     ExportDone(Result<String, String>),
     Live(live::Event),
+    /// The cover of the song Spotify plays, or that it has none.
+    LiveCover {
+        title: String,
+        artist: String,
+        cover: Option<Arc<Cover>>,
+    },
+}
+
+/// A song as it comes from its worker thread.
+pub struct Loaded {
+    song: Arc<Song>,
+    wave: Vec<f32>,
+    cover: Option<Arc<Cover>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -78,6 +108,18 @@ pub struct Names {
     pub subtitle: String,
 }
 
+/// The song that's in.
+pub struct Track {
+    pub names: Names,
+    /// Its loudness from start to end, for the seek bar.
+    pub wave: Vec<f32>,
+    cover: Option<Arc<Cover>>,
+    /// Its beats in song seconds, once they're found.
+    beats: Option<Vec<f64>>,
+    /// The load that brought it in.
+    request: u64,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum StatusKind {
     /// Working, with no measure of how far: the bar sweeps.
@@ -90,25 +132,8 @@ pub enum StatusKind {
 #[derive(Clone, Debug)]
 pub struct Status {
     pub text: String,
-    pub progress: Option<f64>,
     pub kind: StatusKind,
     pub cancel: bool,
-}
-
-impl Status {
-    pub fn bar(&self) -> Option<Bar> {
-        match self.kind {
-            StatusKind::Busy => Some(Bar::Busy),
-            StatusKind::Progress => Some(Bar::Fill(self.progress.unwrap_or(0.0) as f32)),
-            StatusKind::Error | StatusKind::Done => None,
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Bar {
-    Fill(f32),
-    Busy,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -179,9 +204,11 @@ pub struct App {
     app_data: PathBuf,
     pub win: Win,
     pub tab: Tab,
-    pub song: Option<Names>,
+    pub song: Option<Track>,
     /// Counts loads, so a cancelled or replaced one is ignored when it finishes.
     load_request: u64,
+    /// A link's cover that came before its song was decoded, and its load.
+    early_cover: Option<(u64, Arc<Cover>)>,
     pub status: Option<Status>,
     /// The seek slider's place while it's dragged.
     pub seeking: Option<f64>,
@@ -200,10 +227,23 @@ pub struct App {
     pub live_speed: f64,
     pub live_reverb: f64,
     pub live_bass: f64,
+    pub live_volume: f64,
     /// Seconds of song emo is behind Spotify.
     pub behind: f64,
     live_ring: Option<Arc<Ring>>,
+    /// The cover shown on the spotify tab, and the song it was last asked for.
+    live_cover: Option<Arc<Cover>>,
+    live_cover_for: (String, String),
+    /// How far the player was in Spotify's sound when last looked at, and the seconds since it moved.
+    live_played: (f64, f32),
+    /// Finds the beat of Spotify's sound.
+    listener: Listener,
+    /// The rings and him.
+    pub stage: Stage,
+    clock: Clock,
     pub hover: Option<Id>,
+    /// Where the pointer is on the waveform, 0 to 1.
+    pub seek_over: Option<f32>,
     /// The element the pointer went down on.
     pub pressed: Option<Id>,
     pub focus: Option<Id>,
@@ -212,20 +252,29 @@ pub struct App {
     /// A file or a link is being dragged over the window.
     pub dragging_over: bool,
     pub started: Instant,
-    /// The drop zone's highlight, 0 to 1, and the status bar's fill.
-    pub drop_lit: Transition,
-    pub bar_fill: Transition,
+    pub lights: Lights,
+    /// The status bar's fill.
+    bar_fill: Growth,
 }
 
 impl App {
     pub fn new(app_data: PathBuf, notify: Notifier, win: Win) -> App {
         let mut player = Player::start();
-        let volume = std::fs::read_to_string(app_data.join(VOLUME_FILE))
-            .ok()
-            .and_then(|v| v.trim().parse::<f64>().ok())
-            .filter(|v| (0.0..=1.0).contains(v))
-            .unwrap_or(1.0);
+        let remembered = |file: &str| {
+            std::fs::read_to_string(app_data.join(file))
+                .ok()
+                .and_then(|v| v.trim().parse::<f64>().ok())
+                .filter(|v| (0.0..=1.0).contains(v))
+                .unwrap_or(1.0)
+        };
+        // The end-to-end test plays its songs unheard.
+        let (volume, live_volume) = if super::log::on() {
+            (0.0, 1.0)
+        } else {
+            (remembered(VOLUME_FILE), remembered(LIVE_VOLUME_FILE))
+        };
         player.set_volume(volume);
+        player.set_live_volume(live_volume);
         App {
             player,
             live: LiveControl::new(),
@@ -236,6 +285,7 @@ impl App {
             tab: Tab::Song,
             song: None,
             load_request: 0,
+            early_cover: None,
             status: None,
             seeking: None,
             speed: 1.0,
@@ -252,31 +302,173 @@ impl App {
             live_speed: 1.0,
             live_reverb: 0.0,
             live_bass: 0.0,
+            live_volume,
             behind: 0.0,
             live_ring: None,
+            live_cover: None,
+            live_cover_for: Default::default(),
+            live_played: (0.0, 0.0),
+            listener: Listener::default(),
+            stage: Stage::default(),
+            clock: Clock::default(),
             hover: None,
+            seek_over: None,
             pressed: None,
             focus: None,
             focus_visible: false,
             dragging_over: false,
             started: Instant::now(),
-            drop_lit: Transition::new(0.0, DROP_FADE),
-            bar_fill: Transition::new(0.0, BAR_GROWTH),
+            lights: Lights::default(),
+            bar_fill: Growth::default(),
         }
     }
 
-    /// Points the transitions at what the state shows now; called before each frame.
-    pub fn update_transitions(&mut self) {
-        let lit = self.hover == Some(Id::Drop) || self.dragging_over;
-        self.drop_lit.set(if lit { 1.0 } else { 0.0 });
-        if let Some(Status {
-            kind: StatusKind::Progress,
-            progress: Some(p),
-            ..
-        }) = &self.status
-        {
-            self.bar_fill.set(*p as f32);
+    // What moves ----------------------------------------------------------------------------------
+
+    /// Moves the controls `dt` seconds on. Returns whether one of them looks different.
+    pub fn step(&mut self, dt: f32) -> bool {
+        let lit = self.lit();
+        let moved = self.controls_moving();
+        self.lights.step(lit, dt);
+        self.bar_fill.step(dt);
+        moved
+    }
+
+    /// The element that's lit: the one under the pointer, or what a dragged song would land on.
+    fn lit(&self) -> Option<Id> {
+        if self.dragging_over {
+            Some(Id::Drop)
+        } else {
+            self.hover
         }
+    }
+
+    fn controls_moving(&self) -> bool {
+        self.lights.moving(self.lit()) || self.bar_fill.moving() || self.busy()
+    }
+
+    /// A bar or a ring goes around with no measure of how far.
+    fn busy(&self) -> bool {
+        self.tab == Tab::Song && self.status.as_ref().is_some_and(|s| s.kind == StatusKind::Busy)
+    }
+
+    /// Whether the open tab's sound plays.
+    pub fn sounding(&self) -> bool {
+        match self.tab {
+            Tab::Song => self.player.playing(),
+            Tab::Spotify => matches!(self.live_view, LiveView::Song { playing: true, .. }),
+        }
+    }
+
+    /// Whether the next frame would look different.
+    pub fn moving(&self) -> bool {
+        self.stage.moving() || self.sounding() || self.controls_moving()
+    }
+
+    /// Moves the rings and him `dt` seconds on, to the sound heard now.
+    pub fn move_stage(&mut self, dt: f32) {
+        let look = self.dragging_over;
+        if self.tab == Tab::Spotify {
+            return self.move_live_stage(dt, look);
+        }
+        let idle = self.song.is_none();
+        let song = self.player.song().filter(|_| self.player.playing()).cloned();
+        let Some(song) = song else {
+            return self.stage.step(dt, None, self.reverb as f32, idle, look);
+        };
+        let (rate, speed) = (song.rate as f64, self.player.speed());
+        let at = self.clock.follow(self.player.position() * rate, rate * speed, dt);
+        let (left, right) = (song.channel(0), song.channel(1));
+        let frame = |i: i64| match usize::try_from(i) {
+            Ok(i) if i < left.len() => [left[i], right[i]],
+            _ => [0.0; 2],
+        };
+        let beats = self.song.as_ref().and_then(|s| s.beats.as_ref());
+        let sound = Sound {
+            frame: &frame,
+            at,
+            rate: (rate * speed) as f32,
+            speed: speed as f32,
+            boost: self.bass as f32,
+            beat: beats.map_or(Beat::Outside, |b| beats::at(b, at / rate)),
+        };
+        self.stage.step(dt, Some(&sound), self.reverb as f32, idle, look);
+    }
+
+    fn move_live_stage(&mut self, dt: f32, look: bool) {
+        let reverb = self.live_reverb as f32;
+        let Some(ring) = self.live_ring.clone() else { return };
+        let played = ring.played();
+        let still = if played == self.live_played.0 {
+            self.live_played.1 + dt
+        } else {
+            0.0
+        };
+        self.live_played = (played, still);
+        if still > LIVE_STALL || played == 0.0 {
+            let idle = self.live_view == LiveView::Waiting;
+            return self.stage.step(dt, None, reverb, idle, look);
+        }
+        let rate = ring.rate as f64 * self.live_speed;
+        let at = self.clock.follow(played, rate, dt);
+        let frame = |i: i64| ring.frame(i);
+        let sound = Sound {
+            frame: &frame,
+            at,
+            rate: rate as f32,
+            speed: self.live_speed as f32,
+            boost: self.live_bass as f32,
+            beat: self.listener.listen(frame, at, ring.rate as f32, dt),
+        };
+        self.stage.step(dt, Some(&sound), reverb, false, look);
+    }
+
+    /// The picture for when nothing moves: Windows' animations are off, or drawing is slow.
+    pub fn stand_still(&mut self) {
+        self.step(f32::INFINITY);
+        let reverb = match self.tab {
+            Tab::Song => self.reverb,
+            Tab::Spotify => self.live_reverb,
+        };
+        self.stage.stand_still(self.sounding(), reverb as f32);
+    }
+
+    /// What a playing song changes on the controls: its time, its place in `steps` to its end, and
+    /// whether it still plays.
+    pub fn transport(&self, steps: f64) -> (String, i64, bool) {
+        let place = (self.seek_fraction() * steps).round() as i64;
+        (self.times().0, place, self.sounding())
+    }
+
+    // The cover -----------------------------------------------------------------------------------
+
+    /// The cover of the open tab's song.
+    pub fn cover(&self) -> Option<&Arc<Cover>> {
+        match self.tab {
+            Tab::Song => self.song.as_ref()?.cover.as_ref(),
+            Tab::Spotify if self.live_view == LiveView::Waiting => None,
+            Tab::Spotify => self.live_cover.as_ref(),
+        }
+    }
+
+    /// The colours the window turns to: the cover's, or emo's own.
+    pub fn palette(&self) -> Palette {
+        self.cover().map_or(Palette::EMO, |c| c.palette)
+    }
+
+    /// Asks Spotify for the cover of the song it plays, on a thread of its own.
+    fn read_live_cover(&mut self, title: &str, artist: &str) {
+        let song = (title.to_string(), artist.to_string());
+        if self.live_cover_for == song {
+            return;
+        }
+        self.live_cover_for = song;
+        let (title, artist) = (title.to_string(), artist.to_string());
+        let notify = self.notify.clone();
+        std::thread::spawn(move || {
+            let cover = live::cover(&title).and_then(|art| Cover::read(&art)).map(Arc::new);
+            notify.send(Event::LiveCover { title, artist, cover });
+        });
     }
 
     /// Starts the update check, which reports through the status line.
@@ -333,10 +525,22 @@ impl App {
 
     // Status line ---------------------------------------------------------------------------------
 
+    /// A status's bar: filled as far as it is, or going around.
+    pub fn bar(&self, status: &Status) -> Bar {
+        if status.kind == StatusKind::Progress {
+            Bar::Fill(self.bar_fill.value())
+        } else {
+            Bar::Busy
+        }
+    }
+
     fn show_status(&mut self, text: &str, progress: Option<f64>, cancel: bool) {
+        if let Some(progress) = progress {
+            let going = self.status.as_ref().is_some_and(|s| s.kind == StatusKind::Progress);
+            self.bar_fill.grow(progress as f32, going);
+        }
         self.status = Some(Status {
             text: text.into(),
-            progress,
             kind: if progress.is_some() {
                 StatusKind::Progress
             } else {
@@ -349,19 +553,34 @@ impl App {
     fn show_error(&mut self, text: &str) {
         self.status = Some(Status {
             text: text.into(),
-            progress: None,
             kind: StatusKind::Error,
             cancel: false,
         });
     }
 
+    /// The song asked for can't be played: he shakes his head.
+    fn show_no_song(&mut self, text: &str) {
+        self.show_error(text);
+        self.stage.shake_head();
+    }
+
+    /// Says something is done; the window clears it after a while.
     fn show_done(&mut self, text: &str) {
         self.status = Some(Status {
             text: text.into(),
-            progress: None,
             kind: StatusKind::Done,
             cancel: false,
         });
+    }
+
+    /// The time a done line stays is over.
+    pub fn clear_done(&mut self) {
+        self.status = self.status.take().filter(|s| s.kind != StatusKind::Done);
+    }
+
+    /// Whether a done line shows.
+    pub fn done(&self) -> bool {
+        self.status.as_ref().is_some_and(|s| s.kind == StatusKind::Done)
     }
 
     // Tabs ----------------------------------------------------------------------------------------
@@ -389,6 +608,10 @@ impl App {
                 Box::new(move |event| notify.send(Event::Live(event))),
             ));
             self.live_ring = Some(ring);
+            self.live_played = (0.0, 0.0);
+            self.listener = Listener::default();
+            self.live_cover = None;
+            self.live_cover_for = Default::default();
         } else {
             self.player.live_stop();
             self.live.send(Order::Stop);
@@ -419,10 +642,8 @@ impl App {
         let notify = self.notify.clone();
         std::thread::spawn(move || {
             let extension = path.extension().map(|e| e.to_string_lossy().to_lowercase());
-            let result = std::fs::read(&path)
-                .map_err(|_| crate::sound::decode::UNREADABLE.to_string())
-                .and_then(|bytes| decode(bytes, extension.as_deref()));
-            notify.send(Event::Decoded { request, result, names });
+            let file = std::fs::read(&path).map_err(|_| crate::sound::decode::UNREADABLE.to_string());
+            read_song(&notify, request, names, file, extension.as_deref());
         });
     }
 
@@ -444,7 +665,13 @@ impl App {
                 })
             };
             let result = fetches.fetch(&url, &mut status);
+            let art = result.as_ref().ok().and_then(|(_, song)| song.art.clone());
             notify.send(Event::LinkDone { request, result });
+            // The song doesn't wait for its cover.
+            if let Some(file) = art.and_then(|url| link::picture(&url)) {
+                let cover = Cover::read(&file).map(Arc::new);
+                notify.send(Event::Cover { request, cover });
+            }
         });
     }
 
@@ -452,6 +679,11 @@ impl App {
     pub fn cancel(&mut self) {
         self.load_request += 1;
         self.fetches.cancel();
+        self.status = None;
+    }
+
+    /// The ok on an error.
+    pub fn dismiss(&mut self) {
         self.status = None;
     }
 
@@ -517,12 +749,11 @@ impl App {
                         self.show_status("reading the song…", None, false);
                         let notify = self.notify.clone();
                         std::thread::spawn(move || {
-                            let result = decode(bytes, None);
-                            notify.send(Event::Decoded { request, result, names });
+                            read_song(&notify, request, names, Ok(bytes), None);
                         });
                     }
                     Err(error) if error == link::CANCELLED => {}
-                    Err(error) => self.show_error(&error),
+                    Err(error) => self.show_no_song(&error),
                 }
             }
             Event::Decoded { request, result, names } => {
@@ -530,8 +761,20 @@ impl App {
                     return;
                 }
                 match result {
-                    Ok(song) => self.loaded(Arc::new(song), names),
-                    Err(error) => self.show_error(&error),
+                    Ok(loaded) => self.loaded(loaded, names),
+                    Err(error) => self.show_no_song(&error),
+                }
+            }
+            Event::Cover { request, cover } => {
+                if let Some(song) = self.song.as_mut().filter(|s| s.request == request) {
+                    song.cover = cover.or(song.cover.take());
+                } else if request == self.load_request {
+                    self.early_cover = cover.map(|cover| (request, cover));
+                }
+            }
+            Event::Beats { request, beats } => {
+                if let Some(song) = self.song.as_mut().filter(|s| s.request == request) {
+                    song.beats = Some(beats);
                 }
             }
             Event::ExportProgress(progress) => self.show_status("rendering…", Some(progress), false),
@@ -544,13 +787,25 @@ impl App {
                 }
             }
             Event::Live(event) => self.live_event(event),
+            Event::LiveCover { title, artist, cover } => {
+                if self.live_cover_for == (title, artist) {
+                    self.live_cover = cover;
+                }
+            }
         }
     }
 
     /// A song is in: it plays at once (the owner's call, 2026-12-14).
-    fn loaded(&mut self, song: Arc<Song>, names: Names) {
-        self.player.load(song);
-        self.song = Some(names);
+    fn loaded(&mut self, loaded: Loaded, names: Names) {
+        self.player.load(loaded.song);
+        let early = self.early_cover.take().filter(|early| early.0 == self.load_request);
+        self.song = Some(Track {
+            names,
+            wave: loaded.wave,
+            cover: early.map(|early| early.1).or(loaded.cover),
+            beats: None,
+            request: self.load_request,
+        });
         self.seeking = None;
         self.status = None;
         self.win.set_placeholder("paste a link");
@@ -580,18 +835,23 @@ impl App {
         }
     }
 
-    /// The times as heard: song seconds divided by the speed.
-    pub fn time_text(&self) -> String {
+    /// The position and the length as heard: song seconds divided by the speed.
+    pub fn times(&self) -> (String, String) {
         let duration = self.player.duration();
         let position = self.seeking.map_or(self.player.position(), |f| f * duration);
         let speed = self.player.speed();
-        format!("{} / {}", clock(position / speed), clock(duration / speed))
+        (clock(position / speed), clock(duration / speed))
     }
 
     // Sliders -------------------------------------------------------------------------------------
 
     pub fn speed_fraction(&self) -> f64 {
         (self.speed - SPEED_MIN) / (SPEED_MAX - SPEED_MIN)
+    }
+
+    /// Where 1× is on the speed slider.
+    pub fn normal_speed(&self) -> f64 {
+        (1.0 - SPEED_MIN) / (SPEED_MAX - SPEED_MIN)
     }
 
     pub fn live_speed_fraction(&self) -> f64 {
@@ -602,6 +862,7 @@ impl App {
     pub fn slider_fraction(&self, id: Id) -> f64 {
         match id {
             Id::Volume => self.volume,
+            Id::LiveVolume => self.live_volume,
             Id::Seek => self.seek_fraction(),
             Id::Speed => self.speed_fraction(),
             Id::Reverb => self.reverb,
@@ -637,6 +898,13 @@ impl App {
                 self.player.set_volume(self.volume);
                 if done {
                     let _ = std::fs::write(self.app_data.join(VOLUME_FILE), self.volume.to_string());
+                }
+            }
+            Id::LiveVolume => {
+                self.live_volume = round2(f);
+                self.player.set_live_volume(self.live_volume);
+                if done {
+                    let _ = std::fs::write(self.app_data.join(LIVE_VOLUME_FILE), self.live_volume.to_string());
                 }
             }
             Id::Seek => {
@@ -678,8 +946,8 @@ impl App {
     /// Double-click: back to the slider's starting value.
     pub fn reset_slider(&mut self, id: Id) {
         let fraction = match id {
-            Id::Volume => 1.0,
-            Id::Speed => (1.0 - SPEED_MIN) / (SPEED_MAX - SPEED_MIN),
+            Id::Volume | Id::LiveVolume => 1.0,
+            Id::Speed => self.normal_speed(),
             Id::LiveSpeed => 1.0,
             Id::Reverb | Id::LiveReverb | Id::Bass | Id::LiveBass => 0.0,
             _ => return,
@@ -719,7 +987,7 @@ impl App {
 
     /// The title tag: "Song (slowed + reverb + bass boosted)", "Song (sped up)", or just "Song".
     fn export_title(&self) -> String {
-        let title = self.song.as_ref().map_or("", |s| s.title.as_str());
+        let title = self.song.as_ref().map_or("", |s| s.names.title.as_str());
         let speed_word = if self.speed < 1.0 {
             "slowed"
         } else if self.speed > 1.0 {
@@ -744,7 +1012,7 @@ impl App {
 
     /// The suggested file name for an export, "emo_Song", or `None` when there's nothing to export now.
     pub fn export_file_name(&self) -> Option<String> {
-        let title = self.song.as_ref().map_or("", |s| s.title.as_str());
+        let title = self.song.as_ref().map_or("", |s| s.names.title.as_str());
         let name = if title.trim().is_empty() {
             "emo".to_string()
         } else {
@@ -770,7 +1038,7 @@ impl App {
             bass: self.bass,
         };
         let (rate, format) = (self.player.rate(), self.format);
-        let artist = self.song.as_ref().map(|s| s.artist.clone()).unwrap_or_default();
+        let artist = self.song.as_ref().map(|s| s.names.artist.clone()).unwrap_or_default();
         let notify = self.notify.clone();
         std::thread::spawn(move || {
             let rendered = render(&song, &effects, rate, &|p| notify.send(Event::ExportProgress(p)));
@@ -804,6 +1072,7 @@ impl App {
             live::Event::Song { title, artist, playing } => {
                 self.live_error = None;
                 self.player.live_paused(!playing);
+                self.read_live_cover(&title, &artist);
                 self.live_view = LiveView::Song { title, artist, playing };
             }
         }
@@ -829,60 +1098,98 @@ impl App {
     pub fn lead_fraction(&self) -> f64 {
         (self.behind / LIVE_LEAD_MAX).min(1.0)
     }
+}
 
-    /// Whether the window needs drawing again soon: a moving bar or a playing song.
-    pub fn animating(&self) -> bool {
-        self.moving() || (self.tab == Tab::Song && self.player.playing())
-    }
-
-    /// Whether something changes every frame: a transition, the busy bar, a dragged seek bar. A
-    /// playing song alone changes only its thumb and its time (`transport`).
-    pub fn moving(&self) -> bool {
-        self.drop_lit.moving()
-            || self.bar_fill.moving()
-            || self.status.as_ref().is_some_and(|s| s.kind == StatusKind::Busy)
-            || self.seeking.is_some()
-    }
-
-    /// What a playing song changes on screen: its time, and its thumb's place in `steps` per track.
-    pub fn transport(&self, steps: f64) -> (String, i64) {
-        (self.time_text(), (self.seek_fraction() * steps).round() as i64)
+/// Decodes a song and what the window shows of it, on the thread it's called on; then finds its
+/// beats, which the song doesn't wait for.
+fn read_song(notify: &Notifier, request: u64, names: Names, file: Result<Vec<u8>, String>, extension: Option<&str>) {
+    let result = file
+        .and_then(|bytes| decode(bytes, extension))
+        .map(|(song, cover)| Loaded {
+            wave: waveform(&song, WAVE_PARTS),
+            song: Arc::new(song),
+            cover: cover.and_then(|file| Cover::read(&file)).map(Arc::new),
+        });
+    let song = result.as_ref().ok().map(|loaded| loaded.song.clone());
+    notify.send(Event::Decoded { request, result, names });
+    if let Some(song) = song {
+        let beats = beats::of_song(&song);
+        notify.send(Event::Beats { request, beats });
     }
 }
 
-/// A value easing to its target over a CSS transition's time, with CSS's `ease` curve.
-pub struct Transition {
+/// How lit each element is, 0 to 1: it lights up under the pointer and goes out after it.
+#[derive(Default)]
+pub struct Lights(Vec<(Id, f32)>);
+
+impl Lights {
+    pub fn of(&self, id: Id) -> f32 {
+        self.0.iter().find(|l| l.0 == id).map_or(0.0, |l| l.1)
+    }
+
+    fn step(&mut self, on: Option<Id>, dt: f32) {
+        if let Some(id) = on.filter(|id| self.0.iter().all(|l| l.0 != *id)) {
+            self.0.push((id, 0.0));
+        }
+        for (id, lit) in &mut self.0 {
+            let by = if on == Some(*id) { dt / LIGHT } else { -dt / LIGHT };
+            *lit = (*lit + by).clamp(0.0, 1.0);
+        }
+        self.0.retain(|l| l.1 > 0.0 || on == Some(l.0));
+    }
+
+    /// Whether any is still on its way.
+    fn moving(&self, on: Option<Id>) -> bool {
+        on.is_some_and(|id| self.of(id) < 1.0) || self.0.iter().any(|l| on != Some(l.0))
+    }
+}
+
+/// A bar's fill, which grows to each new value over a moment.
+struct Growth {
     from: f32,
     to: f32,
-    started: Instant,
-    seconds: f32,
+    /// How far from one to the other, 0 to 1.
+    part: f32,
 }
 
-impl Transition {
-    fn new(value: f32, seconds: f32) -> Transition {
-        Transition {
-            from: value,
-            to: value,
-            started: Instant::now(),
-            seconds,
+impl Default for Growth {
+    fn default() -> Growth {
+        Growth {
+            from: 0.0,
+            to: 0.0,
+            part: 1.0,
+        }
+    }
+}
+
+impl Growth {
+    /// `on`: the bar already shows; a new one starts at its value.
+    fn grow(&mut self, to: f32, on: bool) {
+        if on && to != self.to {
+            *self = Growth {
+                from: self.value(),
+                to,
+                part: 0.0,
+            };
+        } else if !on {
+            *self = Growth {
+                from: to,
+                to,
+                part: 1.0,
+            };
         }
     }
 
-    fn set(&mut self, target: f32) {
-        if target != self.to {
-            self.from = self.value();
-            self.to = target;
-            self.started = Instant::now();
-        }
+    fn step(&mut self, dt: f32) {
+        self.part = (self.part + dt / BAR_GROWTH).min(1.0);
     }
 
-    pub fn value(&self) -> f32 {
-        let t = (self.started.elapsed().as_secs_f32() / self.seconds).min(1.0);
-        self.from + (self.to - self.from) * super::view::bezier(t, (0.25, 0.1), (0.25, 1.0))
+    fn value(&self) -> f32 {
+        self.from + (self.to - self.from) * super::view::bezier(self.part, (0.25, 0.1), (0.25, 1.0))
     }
 
     fn moving(&self) -> bool {
-        self.from != self.to && self.started.elapsed().as_secs_f32() < self.seconds
+        self.part < 1.0
     }
 }
 
@@ -947,6 +1254,37 @@ pub fn is_link(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lights_up_under_the_pointer_and_goes_out_again() {
+        let mut lights = Lights::default();
+        assert!(!lights.moving(None) && lights.moving(Some(Id::Play)));
+        lights.step(Some(Id::Play), LIGHT / 2.0);
+        assert!((lights.of(Id::Play) - 0.5).abs() < 1e-6 && lights.moving(Some(Id::Play)));
+        lights.step(Some(Id::Play), LIGHT);
+        assert!(lights.of(Id::Play) == 1.0 && !lights.moving(Some(Id::Play)));
+        // On to the next one: both move, then only that one is lit.
+        lights.step(Some(Id::Open), LIGHT / 2.0);
+        assert!(lights.of(Id::Play) > 0.0 && lights.of(Id::Open) > 0.0);
+        lights.step(Some(Id::Open), LIGHT);
+        assert!(lights.of(Id::Play) == 0.0 && !lights.moving(Some(Id::Open)));
+        lights.step(None, f32::INFINITY);
+        assert!(!lights.moving(None));
+    }
+
+    #[test]
+    fn a_bar_grows_to_each_value() {
+        let near = |bar: &Growth, value: f32| (bar.value() - value).abs() < 1e-3;
+        let mut bar = Growth::default();
+        bar.grow(0.4, false);
+        assert!(near(&bar, 0.4) && !bar.moving());
+        bar.grow(0.8, true);
+        assert!(near(&bar, 0.4) && bar.moving());
+        bar.step(BAR_GROWTH / 2.0);
+        assert!(bar.value() > 0.4 && bar.value() < 0.8);
+        bar.step(BAR_GROWTH);
+        assert!(near(&bar, 0.8) && !bar.moving());
+    }
 
     #[test]
     fn writes_times_as_the_page_did() {

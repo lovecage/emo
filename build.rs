@@ -1,7 +1,9 @@
 //! Writes emo's Windows resources, the icon, the manifest and the version, into a `.res` file and
-//! links it into each exe. No resource compiler is needed: the format is written here.
+//! links it into each exe. No resource compiler is needed: the format is written here. Windows'
+//! own shader compiler turns the rings' shaders into bytecode, so emo compiles nothing at launch.
 
 use std::env;
+use std::ffi::{c_char, c_void, CString};
 use std::fs;
 use std::path::PathBuf;
 
@@ -44,6 +46,8 @@ const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=src/ui/stage.hlsl");
+    shaders();
     println!("cargo:rerun-if-changed=icons/icon.ico");
     if env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
         return;
@@ -59,6 +63,84 @@ fn main() {
     let out = PathBuf::from(env::var("OUT_DIR").unwrap()).join("emo.res");
     fs::write(&out, res).unwrap();
     println!("cargo:rustc-link-arg-bins={}", out.display());
+}
+
+/// Compiles `src/ui/stage.hlsl`: `OUT_DIR/<name>.cso` for each of its shaders.
+fn shaders() {
+    let source = fs::read("src/ui/stage.hlsl").expect("src/ui/stage.hlsl");
+    let out = PathBuf::from(env::var("OUT_DIR").unwrap());
+    for (name, target) in [
+        ("vsRing", "vs_4_0"),
+        ("psRing", "ps_4_0"),
+        ("vsAll", "vs_4_0"),
+        ("psSky", "ps_4_0"),
+    ] {
+        fs::write(out.join(format!("{name}.cso")), compile(&source, name, target)).unwrap();
+    }
+}
+
+fn compile(source: &[u8], name: &str, target: &str) -> Vec<u8> {
+    const OPTIMIZE_MOST: u32 = 1 << 15;
+    let (entry, target) = (CString::new(name).unwrap(), CString::new(target).unwrap());
+    let (mut code, mut errors) = (std::ptr::null_mut(), std::ptr::null_mut());
+    unsafe {
+        let result = D3DCompile(
+            source.as_ptr() as *const c_void,
+            source.len(),
+            c"stage.hlsl".as_ptr(),
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            entry.as_ptr(),
+            target.as_ptr(),
+            OPTIMIZE_MOST,
+            0,
+            &mut code,
+            &mut errors,
+        );
+        if result < 0 || code.is_null() {
+            let why = if errors.is_null() { Vec::new() } else { bytes(errors) };
+            panic!("stage.hlsl, {name}: {}", String::from_utf8_lossy(&why));
+        }
+        bytes(code)
+    }
+}
+
+/// A `ID3DBlob`, as much of it as is used here. It's never released: the build script ends.
+#[repr(C)]
+struct Blob {
+    methods: *const BlobMethods,
+}
+
+#[repr(C)]
+struct BlobMethods {
+    unknown: [*const c_void; 3],
+    pointer: unsafe extern "system" fn(*mut Blob) -> *const u8,
+    size: unsafe extern "system" fn(*mut Blob) -> usize,
+}
+
+unsafe fn bytes(blob: *mut Blob) -> Vec<u8> {
+    unsafe {
+        let methods = &*(*blob).methods;
+        std::slice::from_raw_parts((methods.pointer)(blob), (methods.size)(blob)).to_vec()
+    }
+}
+
+#[link(name = "d3dcompiler_47", kind = "raw-dylib")]
+unsafe extern "system" {
+    #[allow(clippy::too_many_arguments)]
+    fn D3DCompile(
+        source: *const c_void,
+        size: usize,
+        name: *const c_char,
+        defines: *const c_void,
+        include: *mut c_void,
+        entry: *const c_char,
+        target: *const c_char,
+        flags: u32,
+        effect_flags: u32,
+        code: *mut *mut Blob,
+        errors: *mut *mut Blob,
+    ) -> i32;
 }
 
 /// One resource, by type and id numbers.
