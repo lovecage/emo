@@ -31,6 +31,8 @@ const LIVE_SPEED_MAX: f64 = 1.0;
 /// The seconds an element takes to light up under the pointer, and the progress bar to grow.
 const LIGHT: f32 = 0.12;
 const BAR_GROWTH: f32 = 0.2;
+/// The seconds one wave takes to grow out of the speaker, or its cross to be drawn.
+const SPEAKER_STEP: f32 = 0.15;
 /// The parts of a song measured for its waveform: more than the window has room for.
 const WAVE_PARTS: usize = 1024;
 /// Spotify's sound has stopped once the player hasn't moved on for this many seconds.
@@ -255,6 +257,8 @@ pub struct App {
     pub lights: Lights,
     /// The status bar's fill.
     bar_fill: Growth,
+    /// What the speaker beside the volume shows, on its way to `speaker_level` (view.rs, `speaker`).
+    pub speaker: f32,
 }
 
 impl App {
@@ -320,6 +324,7 @@ impl App {
             started: Instant::now(),
             lights: Lights::default(),
             bar_fill: Growth::default(),
+            speaker: speaker_level(volume),
         }
     }
 
@@ -331,6 +336,8 @@ impl App {
         let moved = self.controls_moving();
         self.lights.step(lit, dt);
         self.bar_fill.step(dt);
+        let step = dt / SPEAKER_STEP;
+        self.speaker += (self.speaker_level() - self.speaker).clamp(-step, step);
         moved
     }
 
@@ -344,7 +351,15 @@ impl App {
     }
 
     fn controls_moving(&self) -> bool {
-        self.lights.moving(self.lit()) || self.bar_fill.moving() || self.busy()
+        self.lights.moving(self.lit()) || self.bar_fill.moving() || self.speaker != self.speaker_level() || self.busy()
+    }
+
+    /// The speaker's level for the open tab's volume.
+    fn speaker_level(&self) -> f32 {
+        speaker_level(match self.tab {
+            Tab::Song => self.volume,
+            Tab::Spotify => self.live_volume,
+        })
     }
 
     /// A bar or a ring goes around with no measure of how far.
@@ -1141,6 +1156,15 @@ impl Lights {
     /// Whether any is still on its way.
     fn moving(&self, on: Option<Id>) -> bool {
         on.is_some_and(|id| self.of(id) < 1.0) || self.0.iter().any(|l| on != Some(l.0))
+    }
+}
+
+/// What the speaker shows at a volume: a cross, the speaker alone, one wave or two.
+fn speaker_level(volume: f64) -> f32 {
+    if volume == 0.0 {
+        0.0
+    } else {
+        1.0 + (volume * 3.0).floor().min(2.0) as f32
     }
 }
 

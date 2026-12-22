@@ -5,7 +5,7 @@
 use super::app::{App, LiveView, Status, StatusKind, Tab};
 use super::colors::Colors;
 use super::gpu::Place;
-use super::paint::{mix, Align, Color, Icon, Paint, Painter, Rect, Style, Text};
+use super::paint::{mix, Align, Color, Icon, Paint, Painter, Rect, Style, Text, ICON_BOX};
 
 /// The space beside the content, and the widest it gets.
 const SIDE: f32 = 22.0;
@@ -51,8 +51,8 @@ const COVER_GAP: f32 = 14.0;
 /// The volume at the end of the names.
 const VOLUME: f32 = 70.0;
 const VOLUME_HEIGHT: f32 = 20.0;
-const SPEAKER: f32 = 17.0;
-const VOLUME_GAP: f32 = 8.0;
+const SPEAKER: f32 = 22.0;
+const VOLUME_GAP: f32 = 7.0;
 /// The waveform: its height, and each bar's step and width.
 const WAVE: f32 = 34.0;
 const WAVE_STEP: f32 = 4.0;
@@ -1060,7 +1060,7 @@ pub fn paint(frame: &Frame, painter: &Painter, c: &Colors, now: &Now) {
                     }
                 }
             }
-            Look::Speaker => painter.icon(Icon::Speaker, r, c.muted, ICON_STROKE),
+            Look::Speaker => speaker(painter, r, now.app.speaker, c.muted),
             Look::Slider { fraction, tick } => {
                 let (start, length) = element.travel();
                 let y = r.bottom() - TRACK_BOTTOM - TRACK;
@@ -1233,6 +1233,33 @@ fn centered(painter: &Painter, text: &str, r: Rect, style: Style, color: Color) 
         layout,
         Paint::Solid(color),
     );
+}
+
+/// The speaker at `level`: crossed out at 0, alone at 1, with one wave at 2 and two at 3. In between,
+/// the next wave is on its way out, and the cross is being drawn.
+fn speaker(painter: &Painter, r: Rect, level: f32, color: Color) {
+    const STROKE: f32 = 2.0;
+    /// How big a wave is when it starts, around the middle of the icon.
+    const START: f32 = 0.6;
+    let unit = r.w / ICON_BOX;
+    painter.icon(Icon::Speaker, r, color, STROKE);
+    for (wave, from) in [(Icon::Near, 1.0), (Icon::Far, 2.0)] {
+        let part = (level - from).clamp(0.0, 1.0);
+        if part > 0.0 {
+            let size = START + (1.0 - START) * part;
+            let [red, green, blue, alpha] = color;
+            let grown = r.inset(r.w * (1.0 - size) / 2.0);
+            painter.icon(wave, grown, [red, green, blue, alpha * part], STROKE);
+        }
+    }
+    let point = |x: f32, y: f32| (r.x + x * unit, r.y + y * unit);
+    for (from, side, after) in [(17.0, 1.0, 0.0), (21.0, -1.0, 1.0)] {
+        let length = ((1.0 - level) * 2.0 - after).clamp(0.0, 1.0) * 4.0;
+        if length > 0.0 {
+            let to = point(from + side * length, 10.0 + length);
+            painter.line(point(from, 10.0), to, color, STROKE * unit);
+        }
+    }
 }
 
 /// The keyboard focus ring around an element.

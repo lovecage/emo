@@ -8,8 +8,9 @@ use std::sync::Arc;
 use windows::core::{Interface, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED,
-    D2D1_FIGURE_END_OPEN, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_F, D2D_SIZE_U,
+    D2D1_ALPHA_MODE_IGNORE, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_BEGIN_HOLLOW,
+    D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_F,
+    D2D_SIZE_U,
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1Bitmap, ID2D1Brush, ID2D1DCRenderTarget, ID2D1DeviceContext, ID2D1Factory1,
@@ -245,22 +246,41 @@ pub enum Align {
 pub enum Icon {
     Folder,
     Speaker,
+    /// The speaker's waves, near and far.
+    Near,
+    Far,
     Play,
     Pause,
     Arrow,
 }
 
 impl Icon {
-    const ALL: [Icon; 5] = [Icon::Folder, Icon::Speaker, Icon::Play, Icon::Pause, Icon::Arrow];
+    const ALL: [Icon; 7] = [
+        Icon::Folder,
+        Icon::Speaker,
+        Icon::Near,
+        Icon::Far,
+        Icon::Play,
+        Icon::Pause,
+        Icon::Arrow,
+    ];
 
     /// SVG paths in a 24-unit box: the parts filled, then the parts stroked.
     fn paths(self) -> (&'static str, &'static str) {
         match self {
             Icon::Folder => ("", "M3 7h6l2 2h10v10H3z"),
+            // MingCute's `volume-line`, its waves as strokes.
             Icon::Speaker => (
-                "M3 9h4l5-4v14l-5-4H3z",
-                "M15.5 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12",
+                "M6.678 16.005L6.628 16H4c-.645-.024-1.244-.307-1.624-.838A2.1 2.1 0 0 1 2 \
+                 14v-4c.021-.569.239-1.103.667-1.487C3.039 8.18 3.506 8.018 4 \
+                 8h2.628c.135-.029-.033.025.094-.03l6.697-4.784c.322-.198.691-.254 \
+                 1.039-.075c.347.179.516.512.542.889v16c-.019.284-.105.534-.319.732c-.362.337-.859.33-1.262.082L6.722 \
+                 16.03zm-2.672-5.999v3.988c.888.033 1.786-.025 2.674.006a2.2 2.2 0 0 1 1.162.373L13 \
+                 18.057V5.943L7.842 9.627A2.2 2.2 0 0 1 6.68 10c-.888.031-1.786-.027-2.674.006z",
+                "",
             ),
+            Icon::Near => ("", "M17 10a3 3 0 0 1 0 4"),
+            Icon::Far => ("", "M19 7.4a6.6 6.6 0 0 1 0 9.2"),
             Icon::Play => ("M8 5.5v13l10.5-6.5z", ""),
             Icon::Pause => ("M7 5h3.5v14H7zM13.5 5H17v14h-3.5z", ""),
             Icon::Arrow => ("", "M4 12h16M13.5 5.5l6.5 6.5l-6.5 6.5"),
@@ -269,7 +289,7 @@ impl Icon {
 }
 
 /// The units the icons' paths are drawn in.
-const ICON_BOX: f32 = 24.0;
+pub const ICON_BOX: f32 = 24.0;
 
 enum Target {
     /// The installer's window.
@@ -897,7 +917,7 @@ impl Painter {
         }
     }
 
-    /// A path geometry from an SVG path with the commands the icons use: M, L, H, V, A and Z, in
+    /// A path geometry from an SVG path with the commands the icons use: M, L, H, V, C, A and Z, in
     /// either case.
     fn path(&self, svg: &str) -> windows::core::Result<Option<ID2D1PathGeometry>> {
         if svg.is_empty() {
@@ -936,6 +956,16 @@ impl Painter {
                     'V' => {
                         y = oy + tokens.number();
                         sink.AddLine(Vector2::new(x, y));
+                    }
+                    'C' => {
+                        let mut point = || Vector2::new(ox + tokens.number(), oy + tokens.number());
+                        let curve = D2D1_BEZIER_SEGMENT {
+                            point1: point(),
+                            point2: point(),
+                            point3: point(),
+                        };
+                        (x, y) = (curve.point3.X, curve.point3.Y);
+                        sink.AddBezier(&curve);
                     }
                     'A' => {
                         let (rx, ry, rotation) = (tokens.number(), tokens.number(), tokens.number());
