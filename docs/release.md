@@ -33,4 +33,4 @@ Pushing a `v*` tag runs `.github/workflows/release.yml` on GitHub's Windows runn
 
 0.4.0, the first all-Rust emo, was released on 2026-12-17: the workflow took 7 min 45 s, and the draft's two files were downloaded and checked (the exe opens; the installer passed `e2e setup`) before it was published.
 
-Measured on 2026-12-17: the release `emo.exe` is 3.0 MB and the installer 3.3 MB (0.3.0's exe: 3.7 MB). Idle with no song, emo is one process with 73 MB of private memory, and its window shows 67 ms after it starts; 0.3.0 was eight processes and 236 MB.
+Measured on 2026-12-22: 0.5.0's `emo.exe` is 3.9 MB and its installer 4.2 MB. Idle with no song, emo is one process with 75 MB of private memory. The same for 0.4.0: 3.0 MB, 3.3 MB and 73 MB, its window showing 67 ms after it started. 0.3.0, the last with an HTML window, was eight processes and 236 MB.

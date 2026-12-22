@@ -98,4 +98,4 @@ The window's state lives on its thread. Other threads (a link's fetch, decoding,
 
 ## The icon
 
-`icons/icon.svg` is the icon and `icons/icon-small.svg` its simpler drawing for sizes up to 24 pixels. `icons/icon.ico` holds both, rendered at 16, 20, 24, 32, 40, 48, 64, 128 and 256 pixels; it's made again by hand when they change.
+The icon is him in a dark circle with a violet-to-pink ring. It's a still picture everywhere: nothing moves on the taskbar. `icons/icon.svg` is the icon and `icons/icon-small.svg` its simpler drawing for sizes up to 24 pixels. `icons/icon.ico` holds both, rendered at 16, 20, 24, 32, 40, 48, 64, 128 and 256 pixels; it's made again by hand when they change.
