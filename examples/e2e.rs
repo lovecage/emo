@@ -232,7 +232,6 @@ impl Emo {
         found.ok_or_else(|| format!("{stem} didn't load: {}", self.text("status")))
     }
 
-    /// Types `file` into the open or save dialog's file name box and confirms it.
     /// Types `file` into a file dialog and presses OK. Returns the name the dialog suggested.
     fn fill_dialog(&self, boxes: &[&str], file: &Path) -> Result<String> {
         let dialog = wait(|| window_of(self.child.id(), "#32770")).ok_or("no file dialog")?;
@@ -478,22 +477,22 @@ fn formats(emo: &mut Emo, files: &[String]) -> Result {
     Ok(())
 }
 
-fn play(emo: &mut Emo, file: &str, checks: &mut Checks) -> Result {
-    emo.open(&absolute(file)?)?;
-    std::thread::sleep(Duration::from_millis(1500));
+fn play(emo: &mut Emo, checks: &mut Checks) -> Result {
+    emo.find("play")?;
+    std::thread::sleep(Duration::from_millis(1350));
     let time = emo.text("time");
     checks.check(
         emo.playing() && time.starts_with("0:01"),
         &format!("plays as soon as it opens: {time}"),
     );
     emo.set("speed", 0.5)?;
-    // 1.5 s at 1x plus 2.4 s at 0.5x is 2.7 s of song, heard as 5.4 s: mid-second, so a small
-    // startup delay doesn't flip the rounded display.
+    // 1.35 s at 1x plus 2.4 s at 0.5x is 2.55 s of song, heard as 5.1 s: what emo takes to be found
+    // doesn't flip the rounded display.
     std::thread::sleep(Duration::from_millis(2400));
     let time = emo.text("time");
     checks.check(
         time.starts_with("0:05"),
-        &format!("at 0.5x, 1.5 s + 2.4 s shows as 0:05: {time}"),
+        &format!("at 0.5x, 1.35 s + 2.4 s shows as 0:05: {time}"),
     );
     emo.set("seek", 0.5)?;
     std::thread::sleep(Duration::from_millis(200));
@@ -573,7 +572,6 @@ fn render(emo: &mut Emo, args: &[String], checks: &mut Checks) -> Result {
         "mp3"
     };
     let _ = std::fs::remove_file(&out);
-    emo.open(&absolute(file)?)?;
     emo.invoke("play")?;
     emo.set("speed", speed.parse().map_err(|_| "speed")?)?;
     emo.set("reverb", reverb.parse().map_err(|_| "reverb")?)?;
@@ -1450,7 +1448,7 @@ fn cpu(emo: &mut Emo, args: &[String]) -> Result {
     use windows::Win32::Foundation::{FILETIME, HANDLE};
     use windows::Win32::System::Threading::GetProcessTimes;
     let seconds: f64 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(10.0);
-    emo.open(&absolute(&args[0])?)?;
+    emo.find("play")?;
     emo.set("speed", 0.8)?;
     emo.set("reverb", 0.35)?;
     let busy = || -> f64 {
@@ -1629,15 +1627,16 @@ fn main() {
             &mut checks,
         )
     } else {
-        // A picture's song comes in without the file dialog, which would take the keyboard.
+        // The song comes in without the open dialog, which could take the keyboard from whoever is at
+        // the PC. `formats` tests the dialog.
         let song = rest
             .first()
-            .filter(|_| scenario == "pose")
+            .filter(|_| ["play", "render", "cpu", "pose", "save-dialog"].contains(&scenario.as_str()))
             .and_then(|file| absolute(file).ok());
         let mut emo = Emo::start(&exe, song.as_deref());
         let result = match scenario.as_str() {
             "formats" => formats(&mut emo, rest),
-            "play" => play(&mut emo, rest.first().map_or("", String::as_str), &mut checks),
+            "play" => play(&mut emo, &mut checks),
             "link" => link(&mut emo, rest, &mut checks),
             "render" => render(&mut emo, rest, &mut checks),
             "live" => live(&mut emo, rest, &mut checks),
@@ -1660,7 +1659,6 @@ fn main() {
             })(),
             // The save dialog's elements, then cancelled.
             "save-dialog" => (|| -> Result {
-                emo.open(&absolute(&rest[0])?)?;
                 emo.invoke("play")?;
                 emo.invoke("export")?;
                 let dialog = wait(|| window_of(emo.child.id(), "#32770")).ok_or("no save dialog")?;
