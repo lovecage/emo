@@ -49,6 +49,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SendMessageW, SMTO_ABORTIFHUNG, WM_CHAR, WM_COMMAND, WM_GETTEXT, WM_NULL, WM_SETTEXT,
 };
 
+/// The spotify tab's volume while a scenario plays Spotify.
+const LIVE_VOLUME: f64 = 0.3;
 const DEFAULT_EXE: &str = "target/debug/emo.exe";
 /// How long the test waits for something to show before it fails.
 const WAIT: Duration = Duration::from_secs(20);
@@ -299,6 +301,8 @@ impl Emo {
     /// Returns whether it did, so the test can pause it again and leave Spotify as it found it.
     fn start_spotify(&self) -> Result<bool> {
         let state = wait(|| Some(self.text("live-state")).filter(|s| !s.is_empty())).ok_or("spotify isn't open")?;
+        // Quiet, for whoever is at the PC.
+        self.set("live-volume", LIVE_VOLUME)?;
         if state != "paused in spotify" {
             return Ok(false);
         }
@@ -1405,8 +1409,9 @@ fn hold(emo: &mut Emo, checks: &mut Checks) -> Result {
     emo.select("tab-spotify")?;
     let started_spotify = emo.start_spotify()?;
     let capture = Capture::start(emo.child.id(), RECORD_RATE)?;
-    // Records `seconds` of emo's own sound; returns the share of it that isn't silence.
-    let record = |seconds: f64| -> f64 {
+    // Records `seconds` of emo's own sound; returns the share of it that isn't silence, and how loud
+    // it is.
+    let listen = |seconds: f64| -> (f64, f64) {
         let mut sound = Vec::new();
         let started = Instant::now();
         while started.elapsed().as_secs_f64() < seconds {
@@ -1418,10 +1423,26 @@ fn hold(emo: &mut Emo, checks: &mut Checks) -> Result {
             .chunks_exact(2)
             .filter(|f| f[0].abs() > SILENT || f[1].abs() > SILENT)
             .count();
-        heard as f64 / (seconds * RECORD_RATE as f64).max(frames as f64).max(1.0)
+        let power: f64 = sound.iter().map(|v| (*v as f64).powi(2)).sum();
+        (
+            heard as f64 / (seconds * RECORD_RATE as f64).max(frames as f64).max(1.0),
+            (power / sound.len().max(1) as f64).sqrt(),
+        )
     };
+    let record = |seconds: f64| listen(seconds).0;
     wait(|| (record(0.5) > 0.5).then_some(())).ok_or("no sound came in: is Spotify playing?")?;
     let before = record(2.0);
+    // The volume is squared, so half of it is a quarter as loud.
+    let loud = listen(1.5).1;
+    emo.set("live-volume", LIVE_VOLUME / 2.0)?;
+    record(0.2);
+    let quiet = listen(1.5).1;
+    emo.set("live-volume", LIVE_VOLUME)?;
+    println!("  half the volume is {:.2} as loud at once", quiet / loud);
+    checks.check(
+        (0.12..0.5).contains(&(quiet / loud)),
+        "the volume slider is heard at once",
+    );
     // `WM_E2E_HOLD` (WM_APP + 9): emo's window thread sleeps through the recording.
     unsafe {
         let _ = PostMessageW(Some(emo.hwnd), 0x8000 + 9, WPARAM(HOLD.as_millis() as usize), LPARAM(0));

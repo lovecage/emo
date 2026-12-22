@@ -3,7 +3,7 @@
 
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use mp3lame_encoder::{max_required_buffer_size, Bitrate, Builder, FlushNoGap, InterleavedPcm, Quality};
 
@@ -31,7 +31,7 @@ impl Format {
 /// Writes `rendered` to `path`. Written beside the target first, so a failed write never leaves
 /// half a file there.
 pub fn save(path: &Path, format: Format, rendered: &Rendered, title: &str, artist: &str) -> Result<(), String> {
-    let part = path.with_extension("emo-part");
+    let part = part_of(path);
     let [left, right] = &rendered.channels;
     let written = File::create(&part).map_err(|e| e.to_string()).and_then(|file| {
         let mut out = BufWriter::new(file);
@@ -47,6 +47,14 @@ pub fn save(path: &Path, format: Format, rendered: &Rendered, title: &str, artis
             let _ = fs::remove_file(&part);
             format!("couldn't save {}: {e}", path.display())
         })
+}
+
+/// The file an export is written to first. It names the whole target and this emo, so two exports at
+/// once, a WAV and an MP3 of one song or from two emos, each have their own.
+fn part_of(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(format!(".{}.emo-part", std::process::id()));
+    name.into()
 }
 
 /// Interleaves a stretch of the two channels.
@@ -250,7 +258,9 @@ mod tests {
         };
         save(&path, Format::Wav, &rendered, "Song", "").unwrap();
         assert!(path.exists());
-        assert!(!dir.join("song.emo-part").exists());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        // A WAV and an MP3 of one song at once don't share the file they're written to.
+        assert_ne!(part_of(&path), part_of(&path.with_extension("mp3")));
         // A folder that isn't there: an error, and no part file left.
         let missing = dir.join("missing").join("song.mp3");
         assert!(save(&missing, Format::Mp3, &rendered, "Song", "").is_err());

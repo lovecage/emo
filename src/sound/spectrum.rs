@@ -26,6 +26,8 @@ const BOOST_DB: f32 = 10.0;
 const BOOSTED_BELOW: f32 = 160.0;
 /// The lowest bands, whose average is the bass.
 const BASS_BANDS: usize = 7;
+/// The highest bands over which one ear turns into the other.
+const SHARED: usize = 6;
 
 pub struct Spectrum {
     fft: Arc<dyn Fft<f32>>,
@@ -108,6 +110,13 @@ impl Spectrum {
             row[BANDS - 1 - i] = middle;
             row[BANDS + i] = middle;
         }
+        // And they meet at the top, where the highest bands turn into each other.
+        for i in 0..SHARED {
+            let (left, right) = (i, HEIGHTS - 1 - i);
+            let toward = (row[right] - row[left]) / 2.0 * (1.0 - i as f32 / SHARED as f32);
+            row[left] += toward;
+            row[right] -= toward;
+        }
         for (i, height) in row.iter_mut().enumerate() {
             let away = (i as f32 - (BANDS as f32 - 0.5)).abs();
             if away < 9.0 {
@@ -146,6 +155,16 @@ mod tests {
         // Slowed to half, a tone sounds an octave lower.
         let slowed = loudest(|i| [tone(4000.0, i); 2], 24_000.0)[0];
         assert!(slowed.abs_diff(band(2000.0)) <= 1, "{slowed}");
+    }
+
+    #[test]
+    fn the_ears_meet_at_the_top() {
+        let mut spectrum = Spectrum::default();
+        for _ in 0..30 {
+            spectrum.step(|i| [tone(10_500.0, i), 0.0], 0, 48_000.0, 0.0, 1.0 / 60.0);
+        }
+        let row = spectrum.heights();
+        assert!(row[0] > 0.1 && (row[0] - row[HEIGHTS - 1]).abs() < 1e-6);
     }
 
     #[test]

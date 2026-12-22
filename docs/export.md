@@ -7,7 +7,7 @@ The export button → `App::export_to` in `src/ui/app.rs` → `sound::render` �
 1. Windows' save dialog (`ui/dialogs.rs`) opens over emo's window with the suggested name `emo_<title>` from `export_file_name`, or `emo` for a song without a title, cleaned of characters Windows doesn't allow by `export::file_name`. The dialog comes first, so a cancelled export costs no render.
 2. On a thread, `sound::render` reads the whole song through the same resampler, bass boost, reverb and limiter as playback (`docs/sound.md`), at the playback rate, with `REVERB_LENGTH` of tail when the reverb is on. The status line shows its progress.
 3. The limiter keeps every sample under `LIMIT_CEILING`, as in playback; its delay is taken back out. The tail is cut after the last sample above `EXPORT_SILENCE`.
-4. `export::save` writes `<name>.emo-part` and renames it over the target, so a failed save never leaves half a file at the chosen path.
+4. `export::save` writes `<file>.<pid>.emo-part` and renames it over the target, so a failed save never leaves half a file at the chosen path, and two emos saving at once never write to the same file.
 
 ## Formats
 
