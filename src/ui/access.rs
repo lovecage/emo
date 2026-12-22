@@ -323,9 +323,12 @@ impl Node {
     /// Runs `f` on the shell when the element is still there.
     fn with<R>(&self, f: impl FnOnce(&mut Shell) -> R) -> windows::core::Result<R> {
         let key = self.key;
-        with_shell(|s| element(s, key).is_some().then(|| f(s)))
-            .flatten()
-            .ok_or_else(gone)
+        with_shell(|s| {
+            s.refresh();
+            element(s, key).is_some().then(|| f(s))
+        })
+        .flatten()
+        .ok_or_else(gone)
     }
 
     fn id(&self) -> windows::core::Result<Id> {

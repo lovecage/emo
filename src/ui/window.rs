@@ -472,6 +472,13 @@ impl Shell {
         moved
     }
 
+    /// Brings the controls up to date for a screen reader while no frames do it.
+    pub fn refresh(&mut self) {
+        if self.ticking.is_none() && self.transport_moved() {
+            self.relayout();
+        }
+    }
+
     /// Turns the window's colours towards the cover's. Returns whether they changed.
     fn move_colors(&mut self, dt: f32) -> bool {
         let moved = self.fade.step(self.app.palette(), dt) && self.colors.edge.is_none();

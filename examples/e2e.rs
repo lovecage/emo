@@ -46,7 +46,7 @@ use windows::Win32::UI::Accessibility::{
 use windows::Win32::UI::Controls::EM_SETSEL;
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, SendMessageTimeoutW,
-    SendMessageW, SMTO_ABORTIFHUNG, WM_CHAR, WM_COMMAND, WM_GETTEXT, WM_NULL,
+    SendMessageW, SMTO_ABORTIFHUNG, WM_CHAR, WM_COMMAND, WM_GETTEXT, WM_NULL, WM_SETTEXT,
 };
 
 const DEFAULT_EXE: &str = "target/debug/emo.exe";
@@ -183,7 +183,21 @@ impl Emo {
         }
     }
 
-    /// Sets an element's value: the link box's text, or the format.
+    /// Puts text in the link box, straight into the control: UI Automation would give it the focus,
+    /// and with it the keys of whoever is typing elsewhere on the PC.
+    fn set_link(&self, text: &str) -> Result {
+        let text = HSTRING::from(text);
+        unsafe {
+            let edit = self
+                .find("link")?
+                .CurrentNativeWindowHandle()
+                .map_err(|e| e.to_string())?;
+            SendMessageW(edit, WM_SETTEXT, None, Some(LPARAM(text.as_ptr() as isize)));
+        }
+        Ok(())
+    }
+
+    /// Sets an element's value: the format.
     fn set_value(&self, id: &str, value: &str) -> Result {
         unsafe {
             let pattern: IUIAutomationValuePattern = self
@@ -512,7 +526,7 @@ fn link(emo: &mut Emo, urls: &[String], checks: &mut Checks) -> Result {
     let temp = std::env::temp_dir().join("emo");
     for url in urls {
         println!("{url}");
-        emo.set_value("link", url)?;
+        emo.set_link(url)?;
         emo.invoke("load")?;
         let started = Instant::now();
         let mut last = String::new();
