@@ -7,6 +7,7 @@ mod join;
 mod media;
 mod mixer;
 mod ring;
+pub mod slider;
 
 pub use media::cover;
 pub use mixer::{guard, GUARD_FLAG};
@@ -26,6 +27,7 @@ use capture::Capture;
 use join::{Joined, Stream, JOIN_FADE, JOIN_WINDOW};
 use media::{Announced, Media, Playback, Spotify, Timeline};
 use mixer::{Saved, LIVE_MIXER_LEVEL};
+use slider::{Known, Watch};
 
 use crate::sound::live::Ring;
 
@@ -98,6 +100,13 @@ pub enum Event {
         score: Option<f64>,
         fresh: bool,
     },
+    /// Where Spotify's volume slider is, first read or moved. `kept`: what the loudness emo adds
+    /// from now on must be multiplied by to stay as it was, when its volume was set by ear
+    /// (`slider::Known`); 1 otherwise.
+    Slider {
+        place: f64,
+        kept: f64,
+    },
     Error {
         text: String,
     },
@@ -119,6 +128,7 @@ pub struct Moved {
 
 enum Command {
     Press(bool),
+    ByEar,
 }
 
 #[derive(Default)]
@@ -148,8 +158,8 @@ pub type Events = Box<dyn Fn(Event) + Send>;
 
 impl Live {
     /// Starts Spotify mode, capturing into `ring` at its rate, the output's. `app_data`: emo's
-    /// folder, where Spotify's level is saved.
-    pub fn start(&self, app_data: &Path, ring: Arc<Ring>, events: Events) {
+    /// folder, where Spotify's level is saved. `known`: what emo knows of Spotify's slider.
+    pub fn start(&self, app_data: &Path, ring: Arc<Ring>, known: Known, events: Events) {
         self.stop();
         let rate = ring.rate;
         let file = app_data.join(mixer::LEVEL_FILE);
@@ -161,7 +171,7 @@ impl Live {
         let worker = std::thread::spawn({
             let (file, stop, stream) = (file.clone(), stop_flag.clone(), stream.clone());
             let ring = ring.clone();
-            move || Worker::new(file, rate, stream, ring, events).run(&stop, &received)
+            move || Worker::new(file, rate, stream, ring, known, events).run(&stop, &received)
         });
         let feeder = std::thread::spawn({
             let (stop, ring) = (stop_flag.clone(), ring.clone());
@@ -193,6 +203,13 @@ impl Live {
     pub fn press(&self, play: bool) {
         if let Some(running) = self.0.lock().unwrap().as_ref() {
             let _ = running.commands.send(Command::Press(play));
+        }
+    }
+
+    /// The user set emo's volume while Spotify's slider was unread (`Known::by_ear`).
+    pub fn by_ear(&self) {
+        if let Some(running) = self.0.lock().unwrap().as_ref() {
+            let _ = running.commands.send(Command::ByEar);
         }
     }
 }
@@ -268,6 +285,14 @@ struct Worker {
     spotify: Option<Spotify>,
     announced: Arc<Announced>,
     sessions: Vec<mixer::Session>,
+    /// The mixer level the playing session had before emo turned it down.
+    spotify_level: Option<f32>,
+    /// Spotify's slider as last read, or as remembered until it's read (`slider_read`).
+    known: Known,
+    slider_read: bool,
+    /// What the sound is multiplied by for the rest of this start of Spotify mode, so that a volume
+    /// set by ear stays as loud once the slider is read.
+    kept: f64,
     capture: Option<Capture>,
     capture_error: Option<String>,
     /// Frames captured so far, and the recording time of recent packets' first frames.
@@ -301,7 +326,14 @@ struct Worker {
 }
 
 impl Worker {
-    fn new(file: PathBuf, rate: u32, stream: Arc<Mutex<Stream>>, ring: Arc<Ring>, events: Events) -> Worker {
+    fn new(
+        file: PathBuf,
+        rate: u32,
+        stream: Arc<Mutex<Stream>>,
+        ring: Arc<Ring>,
+        known: Known,
+        events: Events,
+    ) -> Worker {
         mixer::com();
         Worker {
             rate,
@@ -313,6 +345,10 @@ impl Worker {
             spotify: None,
             announced: Arc::default(),
             sessions: Vec::new(),
+            spotify_level: None,
+            known,
+            slider_read: false,
+            kept: 1.0,
             capture: None,
             capture_error: None,
             captured: 0,
@@ -336,13 +372,18 @@ impl Worker {
     }
 
     fn run(mut self, stop: &AtomicBool, commands: &Receiver<Command>) {
+        let slider = Watch::start(self.known.place);
         while !stop.load(Ordering::SeqCst) {
             if due(&mut self.last_scan, SCAN_EVERY) {
                 self.scan();
             }
+            self.follow_slider(slider.place());
             self.read_sound();
-            while let Ok(Command::Press(play)) = commands.try_recv() {
-                self.press(play);
+            while let Ok(command) = commands.try_recv() {
+                match command {
+                    Command::Press(play) => self.press(play),
+                    Command::ByEar => self.known.by_ear |= !self.slider_read,
+                }
             }
             self.follow_spotify();
             self.keep_lead();
@@ -439,6 +480,7 @@ impl Worker {
         if self.saved.hold_down(&self.sessions) {
             self.quiet_until = Instant::now() + SETTLE;
         }
+        self.spotify_level = self.sessions.first().map(|s| self.saved.level(&s.device));
         let found = self.media.find();
         if found.as_ref() != self.spotify.as_ref().map(Spotify::session) {
             self.spotify = found.map(|session| Spotify::watch(session, &self.announced));
@@ -457,6 +499,54 @@ impl Worker {
                 }
             }
         }
+    }
+
+    /// Takes over Spotify's slider at `place`. Its first reading corrects the sound already held too:
+    /// Spotify's slider can't be dragged while its window is hidden, so it was there all along.
+    fn follow_slider(&mut self, place: Option<f64>) {
+        let Some(place) = place else { return };
+        let same = self.slider_read && self.known.place == Some(place);
+        // Without a session, how loud Spotify was before emo turned it down isn't known yet.
+        if same || self.spotify_level.is_none() {
+            return;
+        }
+        let before = self.makeup();
+        self.known.place = Some(place);
+        let change = self.makeup() / before;
+        let mut kept = 1.0;
+        if !self.slider_read {
+            self.slider_read = true;
+            if std::mem::take(&mut self.known.by_ear) {
+                kept = 1.0 / change;
+                self.kept = kept;
+            } else {
+                self.stream.lock().unwrap().scale(change as f32);
+            }
+        }
+        self.send(Event::Slider { place, kept });
+    }
+
+    /// Sound came out `peak` times Spotify's full volume with the slider unread: it's at least that
+    /// much further right than emo remembers. More than a slider can explain is left to `SAFETY_PEAK`.
+    fn slider_is_higher(&mut self, peak: f64) {
+        let Some(place) = self.known.place.filter(|_| !self.slider_read) else {
+            return;
+        };
+        let place = place + slider::distance(peak);
+        if peak > 1.0 && place <= 1.0 {
+            self.known.place = Some(place);
+            self.stream.lock().unwrap().scale((1.0 / peak) as f32);
+        }
+    }
+
+    /// What Spotify's sound is multiplied by, its mixer level aside, to play at Spotify's full volume
+    /// wherever its slider is. With the slider never read, emo plays as loud as Spotify did.
+    fn makeup(&self) -> f64 {
+        let undone = match self.known.place {
+            Some(place) => 1.0 / slider::loudness(place),
+            None => self.spotify_level.unwrap_or(1.0) as f64,
+        };
+        undone * self.kept
     }
 
     fn read_sound(&mut self) {
@@ -486,12 +576,15 @@ impl Worker {
         if chunk.is_empty() {
             return;
         }
-        let gain = self
-            .sessions
-            .first()
-            .and_then(|s| Some(self.saved.level(&s.device) / s.level()?.max(LIVE_MIXER_LEVEL)))
-            .unwrap_or(0.0);
-        let silence = Instant::now() < self.quiet_until || chunk.iter().any(|s| (s * gain).abs() > SAFETY_PEAK);
+        let level = self.sessions.first().and_then(mixer::Session::level);
+        let full = level.map_or(0.0, |level| 1.0 / level.max(LIVE_MIXER_LEVEL));
+        let peak = chunk.iter().fold(0.0, |peak: f32, s| peak.max(s.abs())) * full;
+        let settled = Instant::now() >= self.quiet_until;
+        if settled {
+            self.slider_is_higher(peak as f64 * self.makeup());
+        }
+        let gain = full * self.makeup() as f32;
+        let silence = !settled || peak * self.makeup() as f32 > SAFETY_PEAK;
         for sample in chunk.iter_mut() {
             *sample = if silence { 0.0 } else { *sample * gain };
         }
@@ -839,9 +932,129 @@ mod tests {
     use crate::sound::resample::Resampler;
 
     fn worker() -> Worker {
+        worker_knowing(Known::NOTHING)
+    }
+
+    fn worker_knowing(known: Known) -> Worker {
         let file = std::env::temp_dir().join("emo-test-no-level-file.json");
         let stream = Arc::new(Mutex::new(Stream::new(48_000)));
-        Worker::new(file, 48_000, stream, Arc::new(Ring::new(48_000)), Box::new(|_| ()))
+        Worker::new(
+            file,
+            48_000,
+            stream,
+            Arc::new(Ring::new(48_000)),
+            known,
+            Box::new(|_| ()),
+        )
+    }
+
+    /// How loud Spotify's sound comes out of the worker with its slider at `place`, before emo's
+    /// volume, as a share of Spotify's full volume.
+    fn heard(worker: &Worker, place: f64) -> f64 {
+        slider::loudness(place) * worker.makeup()
+    }
+
+    fn assert_close(a: f64, b: f64) {
+        assert!((a / b - 1.0).abs() < 1e-6, "{a} is not {b}");
+    }
+
+    #[test]
+    fn spotifys_slider_doesnt_change_how_loud_emo_plays() {
+        let mut worker = worker_knowing(Known {
+            place: Some(0.4),
+            by_ear: false,
+        });
+        worker.spotify_level = Some(1.0);
+        for place in [0.4, 0.9, 0.05, 1.0] {
+            worker.follow_slider(Some(place));
+            assert_close(heard(&worker, place), 1.0);
+        }
+        // Spotify's level in the volume mixer doesn't either.
+        worker.spotify_level = Some(0.3);
+        assert_close(heard(&worker, 1.0), 1.0);
+    }
+
+    #[test]
+    fn the_first_reading_ever_keeps_what_is_heard() {
+        let mut worker = worker();
+        let kept = Arc::new(Mutex::new(Vec::new()));
+        worker.events = Box::new({
+            let kept = kept.clone();
+            move |event| {
+                if let Event::Slider { kept: factor, .. } = event {
+                    kept.lock().unwrap().push(factor);
+                }
+            }
+        });
+        // No session yet: how loud Spotify was isn't known, so the reading waits.
+        worker.follow_slider(Some(0.4));
+        assert!(!worker.slider_read);
+        // Spotify at half in the mixer and its slider at 0.4, as loud as before emo read the slider.
+        worker.spotify_level = Some(0.5);
+        let before = heard(&worker, 0.4);
+        assert_close(before, 0.5 * slider::loudness(0.4));
+        worker.follow_slider(Some(0.4));
+        assert_close(heard(&worker, 0.4), before);
+        // And it stays there when Spotify's slider moves.
+        worker.follow_slider(Some(0.8));
+        assert_close(heard(&worker, 0.8), before);
+        // The next start plays at Spotify's full volume; `kept` on emo's volume makes that as loud.
+        let kept = kept.lock().unwrap();
+        assert_eq!(kept.len(), 2);
+        assert_close(kept[0], before);
+        assert_eq!(kept[1], 1.0);
+    }
+
+    #[test]
+    fn a_slider_moved_unseen_is_corrected_in_the_held_sound_too() {
+        let mut worker = worker_knowing(Known {
+            place: Some(0.4),
+            by_ear: false,
+        });
+        worker.spotify_level = Some(1.0);
+        // The slider was at 0.6 all along.
+        let captured = (slider::loudness(0.6) * worker.makeup()) as f32;
+        worker.stream.lock().unwrap().push(&[captured; 200]);
+        worker.follow_slider(Some(0.6));
+        let held = worker.stream.lock().unwrap().take(100);
+        assert!(held.iter().all(|s| (s - 1.0).abs() < 1e-4), "{}", held[0]);
+        assert_close(heard(&worker, 0.6), 1.0);
+    }
+
+    #[test]
+    fn sound_past_full_volume_moves_an_unread_slider_up() {
+        let known = Known {
+            place: Some(0.2),
+            by_ear: false,
+        };
+        let mut worker = worker_knowing(known);
+        worker.spotify_level = Some(1.0);
+        // The slider is at 0.5 now, and the song peaks at 0.8 of full volume.
+        let peak = |worker: &Worker| 0.8 * heard(worker, 0.5);
+        assert!(peak(&worker) > SAFETY_PEAK as f64);
+        worker.slider_is_higher(peak(&worker));
+        assert_close(peak(&worker), 1.0);
+        // Louder than the slider's whole length can make it: the mixer level is behind, not the slider.
+        let place = worker.known.place;
+        worker.slider_is_higher(1000.0);
+        assert_eq!(worker.known.place, place);
+        // Once read, the slider is where Spotify shows it.
+        worker.follow_slider(Some(0.5));
+        worker.slider_is_higher(1.5);
+        assert_eq!(worker.known.place, Some(0.5));
+    }
+
+    #[test]
+    fn a_volume_set_by_ear_stays_as_loud_once_the_slider_is_read() {
+        let mut worker = worker_knowing(Known {
+            place: Some(0.4),
+            by_ear: true,
+        });
+        worker.spotify_level = Some(1.0);
+        let before = heard(&worker, 0.2);
+        worker.follow_slider(Some(0.2));
+        assert_close(heard(&worker, 0.2), before);
+        assert!(!worker.known.by_ear);
     }
 
     #[test]

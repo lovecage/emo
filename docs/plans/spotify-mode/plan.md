@@ -9,7 +9,7 @@ emo plays the sound of the Spotify desktop app with its own speed and reverb, li
 - 2026-12-14: emo takes the sound coming out of the Spotify app and changes it ("What I want is that it gets the sound coming out of the app itself and modifies it"), rather than Spotify's web player inside emo. Go on the three phases below, with emo joining Spotify's sound every few seconds.
 - 2026-12-14: two tabs, song and spotify (layout A), with "a lowercase aesthetic".
 - 2026-12-14: a song from a link plays as soon as it is in, without a click on play.
-- The spotify tab has a volume of its own, heard at once; Spotify's slider is heard late when slowed (`docs/live.md`).
+- The spotify tab has a volume of its own, the only one that counts: Spotify's own slider and mixer level don't change how loud emo plays (`docs/live.md`, *Spotify's own slider*).
 - 2026-12-17: the spotify tab names the song emo plays, so slowed down a song's title changes when its sound does ("A", over keeping Spotify's current song).
 - 2026-12-14: the song tab gets a volume control ("for the Song section, shouldnt there be a volume slider?").
 
@@ -33,7 +33,7 @@ emo plays the sound of the Spotify desktop app with its own speed and reverb, li
 ### The sound path
 
 1. emo finds Spotify's volume-mixer session (its process is named `Spotify.exe`) and captures that process's tree with process-loopback capture, as 32-bit float at the window's sample rate.
-2. emo saves Spotify's mixer level and sets it to `LIVE_MIXER_LEVEL`, and multiplies the capture back up by the saved level divided by `LIVE_MIXER_LEVEL`, so emo plays as loud as Spotify did. Spotify's own volume slider is separate from its mixer level and acts inside Spotify before the capture, so it sets how loud emo plays Spotify.
+2. emo saves Spotify's mixer level and sets it to `LIVE_MIXER_LEVEL`, and multiplies the capture back up to Spotify's full volume, whatever the mixer level and Spotify's own slider are.
 3. Rust keeps the captured sound. The window pulls a short stretch at a time, and an AudioWorklet plays it at the chosen speed with linear interpolation, like `playbackRate` in the song tab, into the same reverb chain.
 
 ### Staying a few seconds ahead

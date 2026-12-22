@@ -114,6 +114,17 @@ impl Stream {
         }
     }
 
+    /// Makes all the sound held `gain` times as loud.
+    pub fn scale(&mut self, gain: f32) {
+        let scale = |sound: &mut dyn Iterator<Item = &mut f32>| sound.for_each(|s| *s *= gain);
+        scale(&mut self.held.iter_mut());
+        match &mut self.state {
+            State::Flowing => {}
+            State::Cut { reference } => scale(&mut reference.iter_mut()),
+            State::Replaying { reference, replay, .. } => scale(&mut reference.iter_mut().chain(replay)),
+        }
+    }
+
     /// Captured sound in, interleaved stereo. Returns how a join was made, if one was.
     pub fn push(&mut self, samples: &[f32]) -> Option<Joined> {
         match &mut self.state {

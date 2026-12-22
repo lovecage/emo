@@ -93,6 +93,9 @@ const WM_LINK_KEY: u32 = WM_APP + 2;
 /// With `EMO_E2E` set: blocks the window's thread for `wparam` milliseconds, as a held title-bar
 /// button does, so the test can check that the sound plays on (`hold`).
 pub const WM_E2E_HOLD: u32 = WM_APP + 9;
+/// With `EMO_E2E` set: the pointer Spotify's slider is followed by, at `lparam` on the screen and with
+/// its button held if `wparam` isn't 0, so the test (`drag`) takes nobody's mouse.
+pub const WM_E2E_POINTER: u32 = WM_APP + 10;
 /// Left of the window, wherever the link box would be.
 const OUTSIDE: f32 = -10_000.0;
 /// The link box's subclass id.
@@ -1087,13 +1090,14 @@ pub fn run(app_data: PathBuf, handoff: Option<Handoff>) {
         RegisterClassExW(&class);
         let dpi = GetDpiForSystem();
         let outer = outer_size(WIDTH, HEIGHT, dpi);
+        let (x, y) = super::log::spot().unwrap_or((CW_USEDEFAULT, CW_USEDEFAULT));
         let Ok(hwnd) = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             w!("emo"),
             w!("emo"),
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
+            x,
+            y,
             outer.0,
             outer.1,
             None,
@@ -1514,6 +1518,10 @@ fn handle(shell: &mut Shell, message: u32, wparam: WPARAM, lparam: LPARAM) -> Op
         }
         WM_GETOBJECT => return access::get_object(shell, wparam, lparam),
         WM_E2E_HOLD if super::log::on() => std::thread::sleep(std::time::Duration::from_millis(wparam.0 as u64)),
+        WM_E2E_POINTER if super::log::on() => {
+            let (x, y) = (lparam.0 as i16 as i32, (lparam.0 >> 16) as i16 as i32);
+            crate::live::slider::test_pointer(POINT { x, y }, wparam.0 != 0);
+        }
         WM_SETTINGCHANGE | WM_SYSCOLORCHANGE | WM_THEMECHANGED => shell.set_theme(),
         WM_QUERYENDSESSION => return Some(LRESULT(1)),
         WM_ENDSESSION => {

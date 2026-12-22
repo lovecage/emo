@@ -15,6 +15,19 @@ Microsoft's docs list process-loopback capture for Windows 10 build 20348 and la
 - Windows remembers an app's mixer level after the app closes. A test player set to 30% started again at 30%.
 - Spotify's own volume slider is separate from its mixer level: with the slider at half, the mixer level read 100%. Spotify forum posts report versions where the two are linked; this version keeps them apart.
 
+## Spotify's volume slider
+
+Measured on 2026-12-22 with Spotify 1.3.14.3042, through UI Automation and the same few seconds of a song replayed at each place, compared with the capture at 100%:
+- The slider's loudness is 50 dB × (place − 1): 0.562592 of full volume at 90%, 0.100033 at 60%, 0.031630 at 40%, 0.005623 at 10%, and silence at 0. The captured sound correlates with the one at 100% at 1.00000 down to 10%.
+- UI Automation shows the slider with a range of 0 to 1 and a value rounded to a tenth. The bar it's drawn on was 93 pixels wide, and a click lands on a pixel: a click at pixel 33 played at 0.355 while the value read 0.4. Spotify's own page (`xpui.spa`) works the place out as (pointer − bar's left) ÷ bar's width.
+- The round handle on the bar would give the exact place too, but Spotify's page only draws it while the bar is hovered, dragged or has the keyboard, and UI Automation didn't list it with the real pointer resting on the bar for 0.6 s.
+- A value set through UI Automation is rounded to a tenth too.
+- With the window showing, the sound changes 30–110 ms after a click, in one step of under 4 ms, and the value within 120 ms.
+- With the window minimised, the sound followed a value set through UI Automation after 0.7–1.5 s, and the reading sometimes after more than 2 s. Minimised for some minutes, a value set that way hadn't shown after 20 s.
+- Reading works with the window minimised or hidden once something has read it before. In an Edge window hidden before anything had asked, no slider showed up for the 4.7 s watched. Spotify itself wasn't tried that way.
+- Reading the value takes 0.1–0.5 ms; finding the slider takes about 45 ms. Asking about 30 times a second took Spotify from about 1% to 6% of a core. Asking 5 times a second was lost in the noise: with its window open and a song playing, Spotify used 12–21% of a core unasked and 19–22% asked, in turns of 6 s.
+- Spotify's settings file keeps the place as `app.player.volume`, out of 65535. It wasn't written when the slider moved.
+
 ## Pause, resume and seek through the media session
 
 - Spotify's session allows pause, play, seek, next and previous, not a rate change. It reports its position about every 4.5 s, and on pause, with a last-updated time.

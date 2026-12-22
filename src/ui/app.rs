@@ -14,6 +14,7 @@ use super::window::{Notifier, Win};
 use crate::cover::{Cover, Palette};
 use crate::export::{self, Format};
 use crate::link::{self, Fetches};
+use crate::live::slider::Known;
 use crate::live::{self, Live, LIVE_LEAD_MAX};
 use crate::sound::beats::{self, Beat, Listener};
 use crate::sound::decode::decode;
@@ -27,6 +28,8 @@ use crate::update;
 /// Where each tab's volume is remembered between launches, in emo's app-data folder.
 const VOLUME_FILE: &str = "volume";
 const LIVE_VOLUME_FILE: &str = "live-volume";
+/// And where Spotify's own volume slider was when emo last read it.
+const SPOTIFY_SLIDER_FILE: &str = "spotify-slider";
 /// The spotify tab's speed stops at 1×: emo can't play Spotify's sound before Spotify does.
 const LIVE_SPEED_MAX: f64 = 1.0;
 /// The seconds an element takes to light up under the pointer, and the progress bar to grow.
@@ -162,9 +165,10 @@ struct LiveControl {
 }
 
 enum Order {
-    Start(PathBuf, Arc<Ring>, live::Events),
+    Start(PathBuf, Arc<Ring>, Known, live::Events),
     Stop,
     Press(bool),
+    ByEar,
 }
 
 impl LiveControl {
@@ -174,9 +178,10 @@ impl LiveControl {
             let live = Live::default();
             for order in received {
                 match order {
-                    Order::Start(app_data, ring, events) => live.start(&app_data, ring, events),
+                    Order::Start(app_data, ring, known, events) => live.start(&app_data, ring, known, events),
                     Order::Stop => live.stop(),
                     Order::Press(play) => live.press(play),
+                    Order::ByEar => live.by_ear(),
                 }
             }
             // The window is closing.
@@ -235,6 +240,11 @@ pub struct App {
     pub live_reverb: f64,
     pub live_bass: f64,
     pub live_volume: f64,
+    /// What emo knows of Spotify's own slider, and whether it has been read since the tab opened.
+    spotify_slider: Known,
+    slider_read: bool,
+    /// What the tab's loudness is multiplied by until it's opened again (`live::Event::Slider`).
+    live_kept: f64,
     /// Seconds of song emo is behind Spotify.
     pub behind: f64,
     live_ring: Option<Arc<Ring>>,
@@ -286,10 +296,15 @@ impl App {
                 .unwrap_or(1.0)
         };
         // The end-to-end test plays its songs unheard.
-        let (volume, live_volume) = if super::log::on() {
-            (0.0, 1.0)
+        let (volume, live_volume, spotify_slider) = if super::log::on() {
+            (0.0, 1.0, Known::NOTHING)
         } else {
-            (remembered(VOLUME_FILE), remembered(LIVE_VOLUME_FILE))
+            let slider = std::fs::read_to_string(app_data.join(SPOTIFY_SLIDER_FILE)).unwrap_or_default();
+            (
+                remembered(VOLUME_FILE),
+                remembered(LIVE_VOLUME_FILE),
+                Known::parse(&slider),
+            )
         };
         player.set_volume(volume);
         player.set_live_volume(live_volume);
@@ -321,6 +336,9 @@ impl App {
             live_reverb: 0.0,
             live_bass: 0.0,
             live_volume,
+            spotify_slider,
+            slider_read: false,
+            live_kept: 1.0,
             behind: 0.0,
             live_ring: None,
             live_cover: None,
@@ -702,12 +720,17 @@ impl App {
                 self.player.pause();
             }
             self.apply_effects();
+            self.live_volume = self.next_live_volume();
+            self.live_kept = 1.0;
+            self.slider_read = false;
+            self.player.set_live_volume(self.live_volume);
             let ring = Arc::new(Ring::new(self.player.rate()));
             self.player.live_start(ring.clone(), self.live_speed);
             let notify = self.notify.clone();
             self.live.send(Order::Start(
                 self.app_data.clone(),
                 ring.clone(),
+                self.spotify_slider,
                 Box::new(move |event| notify.send(Event::Live(event))),
             ));
             self.live_ring = Some(ring);
@@ -995,9 +1018,19 @@ impl App {
 
     /// Keeps a volume for the next launch. The end-to-end test's own volumes aren't the user's.
     fn remember(&self, file: &str, level: f64) {
+        self.save(file, &level.to_string());
+    }
+
+    fn save(&self, file: &str, text: &str) {
         if !super::log::on() {
-            let _ = std::fs::write(self.app_data.join(file), level.to_string());
+            let _ = std::fs::write(self.app_data.join(file), text);
         }
+    }
+
+    /// The spotify tab's volume for when the tab next opens, as loud as it is now. The volume is
+    /// heard as its square.
+    fn next_live_volume(&self) -> f64 {
+        (self.live_volume * self.live_kept.sqrt()).min(1.0)
     }
 
     /// Sets a slider to `fraction` of its range. `done`: the pointer was let go or a key pressed,
@@ -1019,8 +1052,13 @@ impl App {
             Id::LiveVolume => {
                 self.live_volume = round2(f);
                 self.player.set_live_volume(self.live_volume);
+                if self.live_ring.is_some() && !self.slider_read && !self.spotify_slider.by_ear {
+                    self.spotify_slider.by_ear = true;
+                    self.save(SPOTIFY_SLIDER_FILE, &self.spotify_slider.text());
+                    self.live.send(Order::ByEar);
+                }
                 if done {
-                    self.remember(LIVE_VOLUME_FILE, self.live_volume);
+                    self.remember(LIVE_VOLUME_FILE, self.next_live_volume());
                 }
             }
             Id::Seek => {
@@ -1180,6 +1218,17 @@ impl App {
         match event {
             // The ring carries the jump to the sound itself; joins are only logged.
             live::Event::Jump(_) | live::Event::Joined { .. } => {}
+            live::Event::Slider { place, kept } => {
+                self.slider_read = true;
+                self.live_kept *= kept;
+                self.spotify_slider = Known {
+                    place: Some(place),
+                    by_ear: false,
+                };
+                // The volume first: emo ending in between then leaves it too quiet, never too loud.
+                self.remember(LIVE_VOLUME_FILE, self.next_live_volume());
+                self.save(SPOTIFY_SLIDER_FILE, &self.spotify_slider.text());
+            }
             live::Event::Error { text } => self.live_error = Some(text),
             live::Event::Waiting => {
                 self.live_error = None;

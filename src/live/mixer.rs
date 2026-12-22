@@ -101,7 +101,7 @@ fn sessions() -> windows::core::Result<Vec<Session>> {
     Ok(found)
 }
 
-fn is_spotify(pid: u32) -> bool {
+pub fn is_spotify(pid: u32) -> bool {
     if pid == 0 {
         return false;
     }

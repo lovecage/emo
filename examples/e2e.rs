@@ -8,6 +8,8 @@
 //!   cargo run --example e2e -- [--exe <emo.exe>] live [<seconds> [<speed>]]
 //!   cargo run --example e2e -- [--exe <emo.exe>] retab [<seconds> [<speed>]]
 //!   cargo run --example e2e -- [--exe <emo.exe>] hold
+//!   cargo run --example e2e -- [--exe <emo.exe>] slider
+//!   cargo run --example e2e -- [--exe <emo.exe>] drag
 //!   cargo run --example e2e -- [--exe <emo.exe>] skip [<speed> [<folder for recordings>]]
 //!   cargo run --example e2e -- [--exe <emo.exe>] seekback [<speed> [<seconds after the pause>]]
 //!   cargo run --example e2e -- [--exe <emo.exe>] cpu <file> <seconds>
@@ -16,7 +18,7 @@
 //!   cargo run --example e2e -- setup <emo-setup.exe>
 //!
 //! The default exe is the debug build. The song tab's songs play at no volume. `link` also fails if
-//! a file is left in `%TEMP%\emo`. `live` and `hold` need the Spotify app playing a song.
+//! a file is left in `%TEMP%\emo`. `live`, `hold`, `slider` and `drag` need the Spotify app playing a song.
 
 use std::io::BufRead;
 use std::mem::ManuallyDrop;
@@ -32,25 +34,32 @@ use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSessionManager as MediaManager,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus as MediaStatus,
 };
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{PtInRect, ScreenToClient};
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::Win32::System::SystemInformation::GetSystemTimePreciseAsFileTime;
 use windows::Win32::System::Variant::{VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_BSTR};
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationInvokePattern, IUIAutomationRangeValuePattern,
-    IUIAutomationSelectionItemPattern, IUIAutomationTreeWalker, IUIAutomationValuePattern, TreeScope_Descendants,
-    UIA_AutomationIdPropertyId, UIA_ControlTypePropertyId, UIA_EditControlTypeId, UIA_InvokePatternId,
-    UIA_RangeValuePatternId, UIA_SelectionItemPatternId, UIA_ValuePatternId,
+    CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationElement, IUIAutomationInvokePattern,
+    IUIAutomationRangeValuePattern, IUIAutomationSelectionItemPattern, IUIAutomationTreeWalker,
+    IUIAutomationValuePattern, TreeScope_Descendants, UIA_AutomationIdPropertyId, UIA_ControlTypePropertyId,
+    UIA_EditControlTypeId, UIA_InvokePatternId, UIA_RangeValuePatternId, UIA_SelectionItemPatternId,
+    UIA_ValuePatternId,
 };
 use windows::Win32::UI::Controls::EM_SETSEL;
+use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, SendMessageTimeoutW,
-    SendMessageW, SMTO_ABORTIFHUNG, WM_CHAR, WM_COMMAND, WM_GETTEXT, WM_NULL, WM_SETTEXT,
+    EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId, IsIconic,
+    IsWindowVisible, PostMessageW, SendMessageTimeoutW, SendMessageW, SetWindowPos, HWND_NOTOPMOST, HWND_TOPMOST,
+    SMTO_ABORTIFHUNG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WM_CHAR, WM_COMMAND, WM_GETTEXT,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NULL, WM_SETTEXT,
 };
 
+use emo::ui::second_monitor;
+
 /// The spotify tab's volume while a scenario plays Spotify.
-const LIVE_VOLUME: f64 = 0.3;
+const LIVE_VOLUME: f64 = 0.1;
 const DEFAULT_EXE: &str = "target/debug/emo.exe";
 /// How long the test waits for something to show before it fails.
 const WAIT: Duration = Duration::from_secs(20);
@@ -76,6 +85,9 @@ const SOUND_FOLLOW: f64 = 0.35;
 /// How far `seekback` moves Spotify back, in seconds, and how long it watches after.
 const SEEK_BACK: f64 = 15.0;
 const SEEK_WATCH: Duration = Duration::from_secs(8);
+/// Where in the song `slider` listens, in seconds, and for how long.
+const SLIDER_SPOT: f64 = 40.0;
+const SLIDER_LISTEN: Duration = Duration::from_millis(1500);
 
 type Result<T = ()> = std::result::Result<T, String>;
 
@@ -88,6 +100,16 @@ impl Checks {
     fn check(&mut self, ok: bool, text: &str) {
         println!("  {} {text}", if ok { "ok  " } else { "FAIL" });
         self.failed |= !ok;
+    }
+}
+
+/// UI Automation, told to leave the keyboard where it is: by default it gives a control the focus
+/// before it presses, selects or sets it.
+fn automation() -> IUIAutomation {
+    unsafe {
+        let automation: IUIAutomation2 = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).unwrap();
+        automation.SetAutoSetFocus(false).unwrap();
+        automation.into()
     }
 }
 
@@ -120,7 +142,7 @@ impl Emo {
         });
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-            let automation: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap();
+            let automation = automation();
             let hwnd = wait(|| window_of(child.id(), "emo")).expect("emo opens its window");
             std::thread::sleep(Duration::from_millis(300));
             let window = automation.ElementFromHandle(hwnd).unwrap();
@@ -1485,6 +1507,326 @@ fn hold(emo: &mut Emo, checks: &mut Checks) -> Result {
     Ok(())
 }
 
+/// Moves Spotify's own volume slider while the spotify tab plays at 1× and checks that emo plays the
+/// same few seconds of the song just as loud each time. Needs a Spotify app with a song and its window
+/// open, which shows in front meanwhile, without the keyboard: a minimised one may take minutes to follow.
+/// Puts the slider back, to the nearest tenth, and the song and the window where they were.
+fn slider(emo: &mut Emo, checks: &mut Checks) -> Result {
+    use emo::live::slider::Slider;
+    emo.select("tab-spotify")?;
+    let started_spotify = emo.start_spotify()?;
+    let session = spotify_session()?;
+    let (spot, _) = session_report(&session).ok_or("spotify reports no position")?;
+    let mut slider = Slider::new(None).map_err(|e| e.to_string())?;
+    let was = wait(|| slider.read()).ok_or("spotify shows no volume slider: is its window hidden?")?;
+    let (window, _) = slider.bar().ok_or("spotify's volume slider went away")?;
+    let _front = InFront::new(window)?;
+    std::thread::sleep(Duration::from_millis(700));
+    let mut move_to = |place: f64| -> Result {
+        slider.set(place);
+        wait(|| slider.read().filter(|read| (read - place).abs() < 0.06))
+            .map(|_| ())
+            .ok_or(format!("the slider isn't at {place}"))
+    };
+    let result = same_loudness(emo, checks, &session, &[0.4, 0.9, 0.2, 0.6], &mut move_to);
+    let back = move_to((was * 10.0).round() / 10.0);
+    seek(&session, spot)?;
+    result?;
+    back?;
+    pause_again(emo, started_spotify)
+}
+
+/// `slider` with a pointer (`Pointer`), at places between the tenths Spotify gives, which emo works out
+/// from the pointer; then one drag, printing how loud emo is during it.
+fn drag(emo: &mut Emo, checks: &mut Checks) -> Result {
+    use emo::live::slider::Slider;
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+    emo.select("tab-spotify")?;
+    let started_spotify = emo.start_spotify()?;
+    let session = spotify_session()?;
+    let (spot, _) = session_report(&session).ok_or("spotify reports no position")?;
+    let mut slider = Slider::new(None).map_err(|e| e.to_string())?;
+    let was = wait(|| slider.read()).ok_or("spotify shows no volume slider: is its window hidden?")?;
+    let (window, _) = slider.bar().ok_or("spotify's volume slider went away")?;
+    let _front = InFront::new(window)?;
+    std::thread::sleep(Duration::from_millis(700));
+    slider.read();
+    let (_, bar) = slider.bar().ok_or("spotify's volume slider went away")?;
+    let width = (bar.right - bar.left) as f64;
+    let y = (bar.top + bar.bottom) / 2;
+    let x = |place: f64| bar.left + (place * width).round() as i32;
+    let mut pointer = Pointer {
+        emo: emo.hwnd,
+        spotify: window,
+        held: false,
+    };
+    let mut click = |place: f64| -> Result {
+        pointer.to(x(place), y)?;
+        std::thread::sleep(Duration::from_millis(80));
+        pointer.press(true, x(place), y)?;
+        std::thread::sleep(Duration::from_millis(80));
+        pointer.press(false, x(place), y)?;
+        std::thread::sleep(Duration::from_millis(60));
+        pointer.to(x(0.5), y - 200)
+    };
+    let mut result = same_loudness(emo, checks, &session, &[0.355, 0.85, 0.16, 0.645], &mut click);
+    if result.is_ok() {
+        result = (|| {
+            let mut heard = Recording::start(emo.child.id())?;
+            let mut listen = |during: &mut dyn FnMut(f64) -> Result| -> Result<Vec<f32>> {
+                seek(&session, SLIDER_SPOT)?;
+                std::thread::sleep(Duration::from_millis(600));
+                heard.pump();
+                let from = heard.sound.len();
+                let started = Instant::now();
+                while started.elapsed() < Duration::from_millis(2600) {
+                    during(started.elapsed().as_secs_f64())?;
+                    heard.pump();
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Ok(heard.sound[from..].to_vec())
+            };
+            let still = listen(&mut |_| Ok(()))?;
+            let mut held = false;
+            let dragged = listen(&mut |at| {
+                // From 0.645 to 0.2 within half a second.
+                let share = ((at - 1.0) / 0.5).clamp(0.0, 1.0);
+                if at < 1.0 || (share == 1.0 && !held) {
+                    return Ok(());
+                }
+                let x = x(0.645 + (0.2 - 0.645) * share);
+                pointer.to(x, y)?;
+                if held == (share < 1.0) {
+                    return Ok(());
+                }
+                held = share < 1.0;
+                pointer.press(held, x, y)
+            })?;
+            let rate = RECORD_RATE as usize;
+            let step = rate / 50;
+            // Where a stretch from before the drag plays in the other recording.
+            let piece = &still[rate / 2..rate * 7 / 10];
+            let lag = (0..rate * 9 / 10 - piece.len())
+                .map(|lag| {
+                    let there = &dragged[lag..lag + piece.len()];
+                    let (mut both, mut power) = (0.0f64, 1e-30f64);
+                    for i in (0..piece.len()).step_by(5) {
+                        both += piece[i] as f64 * there[i] as f64;
+                        power += (there[i] as f64).powi(2);
+                    }
+                    (lag, both / power.sqrt())
+                })
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .map_or(0, |(lag, _)| lag);
+            let shift = lag as i64 - (rate / 2) as i64;
+            let power = |sound: &[f32]| sound.iter().map(|s| (*s as f64).powi(2)).sum::<f64>().max(1e-30);
+            let off: Vec<f64> = (0..)
+                .map(|n| rate * 9 / 10 + n * step)
+                .take_while(|at| at + step < still.len() && (*at as i64 + shift) as usize + step < dragged.len())
+                .map(|at| {
+                    let there = (at as i64 + shift) as usize;
+                    10.0 * (power(&dragged[there..there + step]) / power(&still[at..at + step])).log10()
+                })
+                .collect();
+            let shown: Vec<String> = off.iter().map(|db| format!("{db:+.0}")).collect();
+            println!("  emo during a drag, dB off each 20 ms: {}", shown.join(" "));
+            let after = &off[off.len().saturating_sub(10)..];
+            checks.check(
+                after.iter().all(|db| db.abs() < 1.0),
+                "emo is as loud after the drag as before",
+            );
+            let bumped = off.iter().filter(|db| db.abs() > 3.0).count() as f64 * 0.02;
+            checks.check(
+                bumped < 0.4,
+                &format!("more than 3 dB off for {bumped:.2} s of a 0.5 s drag"),
+            );
+            Ok(())
+        })();
+    }
+    slider.set((was * 10.0).round() / 10.0);
+    std::thread::sleep(Duration::from_millis(600));
+    println!("  spotify's slider was at {was:.3}; it reads {:?} now", slider.read());
+    seek(&session, spot)?;
+    result?;
+    pause_again(emo, started_spotify)
+}
+
+/// Checks that emo plays `SLIDER_LISTEN` of the song from `SLIDER_SPOT` as loud with Spotify's slider at
+/// each of `places`, and once more with the tab closed and opened again: emo's own volume changes to fit
+/// then.
+fn same_loudness(
+    emo: &Emo,
+    checks: &mut Checks,
+    session: &MediaSession,
+    places: &[f64],
+    move_to: &mut dyn FnMut(f64) -> Result,
+) -> Result {
+    let pid = emo::live::spotify_pid().ok_or("spotify makes no sound")?;
+    let mut spotify = Recording::start(pid)?;
+    let mut heard = Recording::start(emo.child.id())?;
+    let mut levels = Vec::new();
+    let mut listen = |what: String| -> Result {
+        seek(session, SLIDER_SPOT)?;
+        std::thread::sleep(Duration::from_millis(1200));
+        let from = clock();
+        record_until(&mut spotify, &mut heard, SLIDER_LISTEN, &|| false);
+        let loudness = |recording: &Recording| {
+            let sound = &recording.sound[recording.index(from).unwrap_or(0)..];
+            let power: f64 = sound.iter().map(|s| (*s as f64).powi(2)).sum();
+            10.0 * (power / sound.len().max(1) as f64).max(1e-20).log10()
+        };
+        let (spotifys, emos) = (loudness(&spotify), loudness(&heard));
+        println!("  {what}: spotify {spotifys:.1} dB, emo {emos:.1} dB");
+        levels.push((spotifys, emos));
+        Ok(())
+    };
+    for place in places {
+        move_to(*place)?;
+        listen(format!("slider at {place:.3}"))?;
+    }
+    emo.select("tab-song")?;
+    std::thread::sleep(Duration::from_millis(500));
+    emo.select("tab-spotify")?;
+    wait(|| (emo.text("live-state") == "playing from spotify").then_some(())).ok_or("emo doesn't play on")?;
+    listen("the tab reopened".to_string())?;
+    let spread = |of: fn(&(f64, f64)) -> f64| {
+        let (low, high) = levels
+            .iter()
+            .map(of)
+            .fold((f64::MAX, f64::MIN), |(low, high), l| (low.min(l), high.max(l)));
+        high - low
+    };
+    checks.check(spread(|l| l.0) > 20.0, "spotify's own sound follows its slider");
+    let emos = spread(|l| l.1);
+    checks.check(
+        emos < 1.0,
+        &format!("emo stays as loud ({emos:.2} dB between its loudest and quietest)"),
+    );
+    Ok(())
+}
+
+fn seek(session: &MediaSession, position: f64) -> Result {
+    session
+        .TryChangePlaybackPositionAsync((position * 1e7) as i64)
+        .and_then(|op| op.join())
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// Pauses Spotify again when the test had played it.
+fn pause_again(emo: &Emo, started_spotify: bool) -> Result {
+    if started_spotify {
+        emo.invoke("live-play")?;
+        wait(|| (emo.text("live-state") == "paused in spotify").then_some(())).ok_or("spotify didn't pause")?;
+    }
+    Ok(())
+}
+
+/// A pointer of the test's own, given to emo and to Spotify's window, so nobody's mouse is taken.
+struct Pointer {
+    emo: HWND,
+    spotify: HWND,
+    held: bool,
+}
+
+impl Pointer {
+    fn to(&self, x: i32, y: i32) -> Result {
+        self.send(WM_MOUSEMOVE, x, y)
+    }
+
+    fn press(&mut self, down: bool, x: i32, y: i32) -> Result {
+        self.held = down;
+        self.send(if down { WM_LBUTTONDOWN } else { WM_LBUTTONUP }, x, y)
+    }
+
+    fn send(&self, message: u32, x: i32, y: i32) -> Result {
+        let place = |x: i32, y: i32| LPARAM(((y << 16) | (x & 0xffff)) as isize);
+        let held = WPARAM(self.held as usize);
+        let mut within = POINT { x, y };
+        unsafe {
+            // `WM_E2E_POINTER` (WM_APP + 10).
+            PostMessageW(Some(self.emo), 0x8000 + 10, held, place(x, y))
+                .and_then(|_| ScreenToClient(self.spotify, &mut within).ok())
+                // 1 is `MK_LBUTTON`.
+                .and_then(|_| PostMessageW(Some(self.spotify), message, held, place(within.x, within.y)))
+                .map_err(|e| e.to_string())
+        }
+    }
+}
+
+/// Keeps a window in front, on the second monitor if there is one, until dropped, then puts it back
+/// where it was, behind the window in use before. It never gets the keyboard, so a minimised one is
+/// refused: Spotify takes the keyboard when it's brought back.
+struct InFront {
+    window: HWND,
+    /// Where it was, if it had to move.
+    moved: Option<RECT>,
+    in_use: HWND,
+}
+
+impl InFront {
+    fn new(window: HWND) -> Result<InFront> {
+        let mut front = unsafe {
+            if IsIconic(window).as_bool() {
+                return Err("spotify's window is minimised: open it first".into());
+            }
+            InFront {
+                window,
+                moved: None,
+                in_use: GetForegroundWindow(),
+            }
+        };
+        let mut at = RECT::default();
+        unsafe { GetWindowRect(window, &mut at) }.map_err(|e| e.to_string())?;
+        if let Some(area) = second_monitor().filter(|area| !unsafe { PtInRect(area, middle(&at)) }.as_bool()) {
+            front.moved = Some(at);
+            put(window, area.left, area.top);
+        }
+        front.place(HWND_TOPMOST);
+        Ok(front)
+    }
+
+    fn place(&self, after: HWND) {
+        let _ = unsafe {
+            SetWindowPos(
+                self.window,
+                Some(after),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            )
+        };
+    }
+}
+
+impl Drop for InFront {
+    fn drop(&mut self) {
+        self.place(HWND_NOTOPMOST);
+        if let Some(at) = self.moved {
+            put(self.window, at.left, at.top);
+        }
+        if self.in_use != self.window {
+            self.place(self.in_use);
+        }
+    }
+}
+
+fn middle(at: &RECT) -> POINT {
+    POINT {
+        x: (at.left + at.right) / 2,
+        y: (at.top + at.bottom) / 2,
+    }
+}
+
+/// Moves a window without giving it the keyboard.
+fn put(window: HWND, x: i32, y: i32) {
+    let _ = unsafe { SetWindowPos(window, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) };
+}
+
 /// Plays `file` slowed with reverb, quietly, for `seconds`, and prints the share of one core emo used.
 fn cpu(emo: &mut Emo, args: &[String]) -> Result {
     use std::os::windows::io::AsRawHandle;
@@ -1553,7 +1895,7 @@ fn setup(setup_exe: &Path, checks: &mut Checks) -> Result {
     };
     let automation: IUIAutomation = unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap()
+        automation()
     };
     // Runs the setup window of `exe args`: optionally ticks the checkbox, presses `button`, waits for
     // the words `done`, and closes it.
@@ -1564,6 +1906,9 @@ fn setup(setup_exe: &Path, checks: &mut Checks) -> Result {
             .spawn()
             .map_err(|e| e.to_string())?;
         let hwnd = wait(|| window_of(child.id(), "emo setup")).ok_or("no setup window")?;
+        if let Some(area) = second_monitor() {
+            put(hwnd, area.left, area.top);
+        }
         unsafe {
             let window = automation.ElementFromHandle(hwnd).map_err(|e| e.to_string())?;
             let by = |property, value: &str| -> Option<IUIAutomationElement> {
@@ -1659,7 +2004,9 @@ fn main() {
         args.drain(..2);
     }
     let Some(scenario) = args.first().cloned() else {
-        eprintln!("scenarios: formats, play, link, render, live, retab, hold, skip, seekback, cpu, tree, pose, setup");
+        eprintln!(
+            "scenarios: formats, play, link, render, live, retab, hold, slider, drag, skip, seekback, cpu, tree, pose, setup"
+        );
         std::process::exit(2);
     };
     let rest = &args[1..];
@@ -1684,6 +2031,8 @@ fn main() {
             "render" => render(&mut emo, rest, &mut checks),
             "live" => live(&mut emo, rest, &mut checks),
             "hold" => hold(&mut emo, &mut checks),
+            "slider" => slider(&mut emo, &mut checks),
+            "drag" => drag(&mut emo, &mut checks),
             "retab" => retab(&mut emo, rest, &mut checks),
             "skip" => skip(&mut emo, rest, &mut checks),
             "seekback" => seekback(&mut emo, rest, &mut checks),

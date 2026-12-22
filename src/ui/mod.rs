@@ -16,4 +16,5 @@ mod view;
 mod window;
 
 pub use colors::Colors;
+pub use log::second_monitor;
 pub use window::{run, title_bar};

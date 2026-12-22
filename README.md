@@ -26,7 +26,7 @@ The window moves with the music and takes its colours from the song's cover. It 
 - Open Spotify and play a song, then open the tab. emo turns Spotify down in the Windows volume mixer so that you hear only emo's version, and turns it back up when you leave the tab or close emo.
 - **speed** slows Spotify down, from 0.5× to 1×; it can't speed Spotify up. Slowed, emo falls behind Spotify, so every so often it pauses Spotify for a few seconds and moves it back a second, then joins the sound so that you don't hear the pause. Spotify's window shows those pauses.
 - Pause, next, previous and seeking in Spotify still work. emo's play button plays and pauses Spotify.
-- The small slider beside the title is emo's volume, heard at once. Spotify's own slider counts too, but slowed it's heard seconds later.
+- The small slider beside the title is the only volume that counts: moving Spotify's own slider doesn't change how loud emo plays, except at 0 or muted, where there's nothing to play.
 - When you leave the tab, Spotify goes back to what you last heard.
 - It needs Windows 11, or Windows 10 build 20348 or later. There's no export in this tab.
 
@@ -42,7 +42,7 @@ Spotify, Apple Music and Deezer don't allow downloads, so for their links emo pl
 - **Helpers:** emo downloads its helpers from GitHub into `%LOCALAPPDATA%\app.emo\bin`:
   - yt-dlp, the downloader, about 24 MB, the first time you paste a link. emo updates it at most once a day.
   - Deno, which yt-dlp needs for YouTube, the first time you paste a YouTube, Spotify, Apple Music or Deezer link. It's a 44 MB download and 97 MB on disk. emo skips it if Node.js 22 or later, or Deno, is already installed.
-- **Other data:** `%LOCALAPPDATA%\app.emo` also holds yt-dlp's cache and the volume of each tab. While the spotify tab is open it holds `spotify-level.json`, Spotify's volume-mixer level, so that emo can put it back even after a crash or a power cut; the file goes once the level is back.
+- **Other data:** `%LOCALAPPDATA%\app.emo` also holds yt-dlp's cache, the volume of each tab and where Spotify's own volume slider was. While the spotify tab is open it holds `spotify-level.json`, Spotify's volume-mixer level, so that emo can put it back even after a crash or a power cut; the file goes once the level is back.
 
 emo updates itself when it starts: when a newer release is out, it downloads it from GitHub, checks it, and restarts as the new version within a few seconds.
 
