@@ -19,6 +19,7 @@ A link without `http://` or `https://` is refused. The window adds `https://` to
 - `--print after_move:emo-info …` gives the file's path and the song's names. `--progress-template` with `--progress-delta` limits progress lines to a few per second.
 - `--ignore-config`, so a user's own yt-dlp config can't change emo's downloads.
 - Names: the title is `track`, else `title`. The artist is the first of `artist`, `creator`, `uploader` and `channel`.
+- Cover: `link::Song.art` is a picture's address: YouTube's `mqdefault.jpg`, which has no black bars; from other sites yt-dlp's smallest thumbnail that is big enough; for the locked services, their own cover of the song. `link::picture` fetches it with curl straight into memory, on a thread of its own, so a song never waits for its cover, and a cover that can't be had is simply left out.
 - An error is yt-dlp's last `ERROR:` line, without its `[extractor] id:` prefix and `(caused by …)` tail. Connection failures become "Check your internet connection".
 
 ## Locked services

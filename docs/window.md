@@ -1,27 +1,67 @@
 # The window
 
-emo draws its own window with Windows' Direct2D and DirectWrite, from Rust (`src/ui/`), since 0.4.0; before, it was an HTML page in WebView2 (the owner's "convert emo to full rust", 2026-12-17). It looks as the page did: the same layout, colours, font, gradients and lowercase words.
+emo draws its own window from Rust (`src/ui/`) with what Windows has: Direct3D 11 for the rings, Direct2D and DirectWrite for everything else.
 
 ## Parts
 
-- `window.rs`: the Win32 window, its messages, the mouse and keyboard, the link box, scrolling, tooltips, the title bar, display scaling.
-- `app.rs`: what the window shows and what each control does; the old `main.js`.
-- `view.rs`: where each element sits and how it's drawn. One list of elements, rebuilt for every frame from the app's state and the window's width, serves drawing, the mouse, the keyboard and UI Automation.
-- `paint.rs`: Direct2D and DirectWrite: colours, text styles, shapes, the icons' SVG paths.
+- `window.rs`: the Win32 window, its messages, the mouse and keyboard, the link box, scrolling, tooltips, the title bar, display scaling, and when frames are drawn.
+- `app.rs`: what the window shows and what each control does.
+- `view.rs`: where each element sits and how it's drawn. One list of elements, rebuilt whenever something on the controls changes, serves drawing, the mouse, the keyboard and UI Automation.
+- `stage.rs`: what moves in the middle: the rings' heights and how he holds his head. `guy.rs` draws him.
+- `gpu.rs`, `stage.hlsl`: the graphics device, the rings' shaders, and putting a frame together.
+- `ticker.rs`, `covered.rs`: the frames' clock, and whether other windows hide this one.
+- `colors.rs`: every colour, made from a cover's palette or a contrast theme. `src/cover.rs` reads a cover and picks the palette.
+- `paint.rs`: Direct2D and DirectWrite: text styles, shapes, the icons' SVG paths.
 - `access.rs`: UI Automation.
 - `dialogs.rs`, `drop.rs`: Windows' file dialogs, and dragging onto the window.
 
-## The look
+## The layout
 
-- The layout's sizes are the old page's CSS, as named constants in `view.rs`: the content at most `MAIN_MAX` wide and centred, the panels, gaps, radii, slider tracks and thumbs.
-- Text is Segoe UI Variable Text (Segoe UI on Windows 10) through DirectWrite with ClearType, as Chromium drew it; lines are placed as CSS's `line-height` places them. Song titles show in every script and with colour emoji.
-- The gradient spans each shape's own box, as a CSS background did. A slider's fill squeezes the whole gradient into its filled part, as the page's track did.
-- The page's two transitions stay: the drop zone's hover fades over `DROP_FADE`, the progress bar grows over `BAR_GROWTH`, both with CSS's `ease` curve; the busy bar sweeps with `ease-in-out`.
-- Compared on 2026-12-17 against 0.3.0's window, screenshot to screenshot, with no song and with a song in: the same to within a pixel or two. The link box's placeholder is Chromium's colour (`placeholder`).
-- The title bar is dark when Windows' apps use the dark theme. With a Windows contrast theme on, emo draws with that theme's colours (`colors`).
-- The window is drawn again only when something on it changes. While a song plays, that's when the seek thumb has moved a quarter of a physical pixel or the time has changed; a transition, the busy bar or a dragged slider draw every `ANIMATION_MS`. Measured on 2026-12-17, release build: emo playing a 12-second song at 0.8× with 35% reverb took 1.6% of one core, the window included (`e2e cpu`); drawing every frame had taken 4.3%.
-- Beside the logo, on its baseline, small muted text gives emo's version (`CARGO_PKG_VERSION`, `VERSION_GAP` from the logo; automation id `version`).
-- The window first opens at `WIDTH` × `HEIGHT` and can't be made smaller than `MIN_WIDTH` × `MIN_HEIGHT`, in device-independent pixels; it follows each monitor's scaling. After an update it opens where the old emo's window was (`docs/updates.md`). Content taller than the window scrolls with the mouse wheel, with a thin bar on the right.
+- The rows keep their sizes and sit at the bottom; the rings get the height that's left. Content is at most `CONTENT_MAX` wide and centred. Content taller than the window scrolls with the mouse wheel, with a thin bar on the right.
+- A song's rows: the cover, title, artist and volume; the play button and the waveform, which is the seek bar; speed; reverb and bass boost; the link box, the folder button and export with its format. A slider can be grabbed anywhere on the lower half of its card.
+- The volume's speaker shows its level: a cross at 0, then the speaker alone, one wave, two waves (`speaker_level`). Each wave grows out of the speaker over `SPEAKER_STEP`.
+- A status line floats over the rings' lower edge, so nothing moves when it appears. An error stays until "ok" or the next load, a done line for `DONE_FOR`.
+- With no song in, a load or an update closes a ring around him, with its words and percentage below.
+- Text is Segoe UI Variable (Segoe UI on Windows 10). It's drawn without ClearType, whose colour fringes would show over a moving picture. Song titles show in every script and with colour emoji.
+- Beside the logo, small muted text gives emo's version (`CARGO_PKG_VERSION`; automation id `version`).
+- The window first opens at `WIDTH` × `HEIGHT` and can't be made smaller than `MIN_WIDTH` × `MIN_HEIGHT`, in device-independent pixels; it follows each monitor's scaling. After an update it opens where the old emo's window was (`docs/updates.md`).
+- The title bar is Windows' own, in the window's colour and without words (Windows 11), so snapping and its buttons work as in any window.
+
+## The rings
+
+- Each ring is the song's levels at one moment, bass at the bottom and treble at the top, the left ear on the left and the right ear on the right (`sound::spectrum`, `docs/sound.md`). A new one starts at the middle every `ROW_EVERY` of song and moves out, so a slowed song's rings move slower.
+- The reverb slider sets how far out rings reach before they fade, and smooths them more the further they are.
+- Paused, they settle into circles. With no song in they rest in soft waves (`at_rest`).
+
+## The guy
+
+- He nods by tilting his head down from the neck, lowest on the beat (`sound::beats`, `docs/sound.md`). His face lies on the front of a ball, so a tilt moves and squeezes it as on a real head. The bass boost makes him nod further.
+- To a song with no clear beat he sways slowly. A silent stretch leaves him still.
+- He listens with his eye closed. When the sound stops he opens it, and blinks now and then.
+- He looks up while something is dragged over the window, and shakes his head once when a song can't be opened.
+
+## The cover
+
+- A song's cover comes from the file's own tags, from the link (`docs/links.md`), or from Spotify's media session (`docs/live.md`). It's read by Windows' imaging component, cut to its middle square.
+- `cover::palette` takes the strongest hue and a second one near it, weighing each pixel by how colourful it is. The lightness and strength of the window's three colours are fixed, so text stays readable on every cover.
+- Without a cover, or with a grey one, the window keeps emo's violet and pink (`Palette::EMO`). A new palette fades in over `FADE`.
+
+## Drawing
+
+The window draws only while something on it moves and someone can see it.
+
+- `Shell::keep_going` decides after every message. While frames are needed the ticker posts one message for each picture Windows puts together, never a second before the first is handled, and at most one every `LEAST`. Otherwise its thread sleeps, and so does the window's.
+- Nobody can see the window when it's minimized, on another virtual desktop, wholly behind other windows, on a locked or disconnected session, or when the screen is off. Drawing stops, and the graphics driver gives back its memory (`Gpu::rest`). The sound plays on.
+- Windows doesn't tell a program that others cover it, so a drawing window checks every `LOOK_EVERY`, and a covered one every `LOOK_AGAIN` while a sound plays, else every `LOOK_IDLE`.
+- Paused, the last frame stays up; only a blink draws a few more.
+- A frame is the rings, him, and the controls, which are kept as a picture and drawn again only when one of them changes. The rings are shaders because Direct2D alone took too much of a core for them at 1920 × 1080. `build.rs` compiles the shaders, so emo compiles nothing at launch.
+- The swap chain is the kind that copies into the window: the link box is a window inside this one, and the other kinds would cover it.
+- The driver's helper threads are off (`Gpu::make`): with so small a scene they cost more than they save.
+- Don't scale bitmaps with `D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC`: it hung an AMD integrated chip. `Cover::scaled` averages the pixels itself.
+- After `LOSSES` lost devices within `LOSSES_IN`, Windows' software device takes over; after twice as many, drawing waits until the time has passed.
+- With Windows' animation effects off, a contrast theme on, or the software device, the window shows a still picture and draws only when a control changes. A contrast theme also gets its own colours and no rings.
+
+Measured on 2026-12-22 (RTX 4090, 144 Hz screen, so 72 frames a second): a playing song in sight took 5.4% of one core and under 1% of the graphics card. Minimized, covered or with the screen off it took 0.3% of a core and nothing of the card, and the paused window as little.
 
 ## The link box
 
@@ -38,8 +78,12 @@ The link box is a Windows edit control, so typing, IME input, selection, undo an
 
 ## Screen readers
 
-`access.rs` gives UI Automation every control and text: tabs as tab items, buttons, sliders with their values and ranges, the format as a combo box with its list, texts by their words. Each has an automation id, the old page's element id (`play`, `seek`, `speed`, `status`, `title`, `live-state`…), which the end-to-end test finds it by; the bass boost sliders, which the page didn't have, are `bass` and `live-bass`. UI Automation reads the edit control by itself; emo names it by its placeholder, as Chromium named the page's input.
+`access.rs` gives UI Automation every control and text: tabs as tab items, buttons, sliders with their values and ranges, the format as a combo box with its list, texts by their words. Each has an automation id (`play`, `seek`, `speed`, `status`, `title`, `live-state`…), which the end-to-end test finds it by. UI Automation reads the edit control by itself; emo names it by its placeholder.
 
 ## Threads
 
-The window's state lives on its thread. Other threads (a link's fetch, decoding, export, the updater, Spotify mode) report back through a channel and wake the window with a message. Windows' dialogs run a message loop of their own, so they open after the message that asked for them, not inside it.
+The window's state lives on its thread. Other threads (a link's fetch, decoding, finding the beats, covers, export, the updater, Spotify mode) report back through a channel and wake the window with a message. Windows' dialogs run a message loop of their own, so they open after the message that asked for them, not inside it.
+
+## The icon
+
+`icons/icon.svg` is the icon and `icons/icon-small.svg` its simpler drawing for sizes up to 24 pixels. `icons/icon.ico` holds both, rendered at 16, 20, 24, 32, 40, 48, 64, 128 and 256 pixels; it's made again by hand when they change.

@@ -1,6 +1,6 @@
 # The redesign
 
-**Status:** the sound side is built (`src/sound/spectrum.rs`, `src/sound/beats.rs`). The window, the covers, the installer and the icon are being built on the `redesign` branch.
+**Status:** built on the `redesign` branch. The owner tries it on the PC before anything goes to GitHub.
 
 ## The owner's calls
 
@@ -9,6 +9,9 @@
 - The colours follow the song's cover art. Purple and pink are emo's own, shown with no song or no cover.
 - Nothing is drawn or measured while emo is minimised.
 - The spotify tab and the installer get the same look, and the update gets a screen of its own.
+- The spotify tab gets a volume of its own, heard at once.
+- The speaker shows the volume's level: more waves the louder, drawn after an icon from icon-sets.iconify.design and animated.
+- Nothing goes to GitHub before the owner has tried it.
 
 ## Design
 
@@ -30,5 +33,5 @@ Choices made while building:
 
 ## Open
 
-- Me: everything from the drawing engine on, then the tests, the docs and the measurements.
-- The owner: trying it, then the release.
+- The owner: trying it, then the go to merge, push and release.
+- Me, at the merge: delete this plan; `docs/window.md` has the rules.

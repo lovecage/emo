@@ -25,7 +25,14 @@ The player reads the song through the resampler and the bass boost, then a dry a
 - Reverb comes after the speed change, so the hall's tail is never slowed down.
 - **Bass boost** (`bass.rs`) comes before the reverb, so the hall rings with the boosted bass. The slider's 0 to 100% is a boost of 0 to `BASS_MAX_DB` dB, linear in dB, on a low shelf (the RBJ cookbook's, slope 1) with its corner at `BASS_FREQ`. A change glides over `MIX_SMOOTHING`, the shelf's coefficients following it in steps of `BASS_STEP` dB. Once the boost has glided back under `SILENT_BASS`, the shelf stops and the sound passes untouched. At the top of the range the boost can distort on small speakers; the limiter keeps it from clipping.
 - **The limiter** (`limiter.rs`) is the last step. It looks `LIMIT_LOOKAHEAD` ahead, turns both channels down together over that time so no sample goes over `LIMIT_CEILING`, and lets the gain back up with a time constant of `LIMIT_RELEASE`. Without it the bass boost would push loud songs past full scale, which the output can't play: the peaks are cut off and crackle. Loud songs with reverb could already go past it. Sound under the ceiling passes untouched, `LIMIT_LOOKAHEAD` late. Export uses the same limiter, so the file sounds as playback did (`docs/export.md`).
-- **Volume** is the song tab's own gain, heard as the square of the slider's value, which is closer to how loudness feels. It is for listening only: export leaves it out. emo keeps it in the file `volume` in its app-data folder, written when the slider is let go. The spotify tab has no volume of its own: Spotify's own slider sets it (the owner's call, 2026-12-14).
+- **Volume** is the song tab's own gain, heard as the square of the slider's value, which is closer to how loudness feels. It is for listening only: export leaves it out. emo keeps it in the file `volume` in its app-data folder, written when the slider is let go. The spotify tab has a volume of its own (`docs/live.md`).
+
+## What the window sees
+
+- `spectrum.rs` gives the rings their heights: the levels of the sound around the player's position, in each ear, in `BANDS` even musical steps from `LOW` to `HIGH`. Higher bands are lifted (`TILT_DB`), since music gets quieter towards the treble. It reads the song before the bass boost, so the boost lifts the low bands here too.
+- `beats.rs` finds a song's beats once, on a thread, after it opens: how much each moment starts something new, the pace at which that repeats best, then the path of beats through the strongest starts (dynamic programming, as in Ellis, "Beat Tracking by Dynamic Programming", 2007). The pace stays between `SLOWEST` and `FASTEST`, so a fast song is nodded to at half its tempo. The spotify tab's `Listener` does the same over the last `MEMORY` seconds, every `AGAIN`.
+- A song whose pace repeats less clearly than `CLEAR` has no beat. Checked on 2026-12-22 on 36 songs: the least clear scored 0.144, and with `TIGHTNESS` at 400 97% of the gaps between beats were within 6% of the song's own pace (86% at 100).
+- `sound::waveform` gives the seek bar its bars: how loud each stretch is, the loudest being the tallest.
 
 ## The hall
 

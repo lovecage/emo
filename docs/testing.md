@@ -11,7 +11,7 @@ Checks that need something only a development PC has are `#[ignore]`d and run by
 
 ## End to end
 
-`examples/e2e.rs` starts emo and drives it through UI Automation, as a screen reader would, then closes it. Files go through Windows' real open and save dialogs: the path is typed into the file name box a character at a time and read back before the dialog's OK, since the save dialog ignores text set from outside and would save under its suggested name in Documents. `cargo run --example e2e -- <scenario>`; `--exe <emo.exe>` tests another build (the default is the debug build). Their sound (a song's first moment; Spotify in `live` and `hold`) plays on the PC, so they run once, at the end of a piece of work.
+`examples/e2e.rs` starts emo and drives it through UI Automation, as a screen reader would, then closes it. With `EMO_E2E` set, emo opens without taking the keyboard, plays songs at no volume, and opens the file the variable names, so the scenarios can run while someone uses the PC. `formats` opens its files through Windows' real open dialog, and `render` saves through the save dialog: the path is typed into the file name box a character at a time and read back before the dialog's OK, since the save dialog ignores text set from outside and would save under its suggested name in Documents. `cargo run --example e2e -- <scenario>`; `--exe <emo.exe>` tests another build (the default is the debug build). Spotify's sound plays on the PC in the scenarios that use it, so those run once, at the end of a piece of work.
 
 - `formats <file>...`: opens each file through the open dialog; prints its length or emo's error.
 - `play <file>`: plays at once; the time at 1× and 0.5×; seeking; pause holds.
@@ -26,5 +26,3 @@ Checks that need something only a development PC has are `#[ignore]`d and run by
 - `cpu <file> <seconds>`: plays a song at 0.8× with reverb, quietly, and prints the share of one core emo used.
 - `setup <emo-setup.exe>`: installs into a test folder (`EMO_SETUP_TEST`), installs again over a running emo, uninstalls with the data, and checks the files, shortcuts and installed-apps entry at each step. No sound.
 - `tree`, `pose <file> <seconds>`, `pose-spotify [<seconds>]`, `save-dialog <file>`: for looking at emo: its UI Automation tree; the song tab or the spotify tab held still for a screenshot; the save dialog's elements.
-
-The song-tab scenarios turn the song tab's volume down as soon as a song is in, so only its first moment is heard, and put the volume back as it was at the end.

@@ -12,19 +12,21 @@ For Windows 10 and 11.
 
 ## Use
 
-emo has two tabs.
+The window moves with the music and takes its colours from the song's cover. It draws nothing while it's minimized or hidden behind other windows. emo has two tabs.
 
 **song** plays a file or a link:
 - Drop a song on the window, click **open a file**, or paste a link. Ctrl+V anywhere in the window pastes a link too. The song starts playing as soon as it's in.
 - **speed** slows the song down or speeds it up, and the pitch follows, like a record played slower or faster.
 - **reverb** adds a large hall.
+- Click the waveform to jump to a place in the song.
 - The small slider beside the title is the volume. emo remembers it, and it doesn't change an export.
 - **export** saves what you hear as an MP3 (320 kbps) or a WAV.
 
 **spotify** plays the Spotify app's own sound through emo, live:
 - Open Spotify and play a song, then open the tab. emo turns Spotify down in the Windows volume mixer so that you hear only emo's version, and turns it back up when you leave the tab or close emo.
 - **speed** slows Spotify down, from 0.5× to 1×; it can't speed Spotify up. Slowed, emo falls behind Spotify, so every so often it pauses Spotify for a few seconds and moves it back a second, then joins the sound so that you don't hear the pause. Spotify's window shows those pauses.
-- Pause, next, previous and seeking in Spotify still work. emo's play button plays and pauses Spotify, and Spotify's own volume slider sets how loud emo plays it.
+- Pause, next, previous and seeking in Spotify still work. emo's play button plays and pauses Spotify.
+- The small slider beside the title is emo's volume, heard at once. Spotify's own slider counts too, but slowed it's heard seconds later.
 - When you leave the tab, Spotify goes back to what you last heard.
 - It needs Windows 11, or Windows 10 build 20348 or later. There's no export in this tab.
 
@@ -40,12 +42,12 @@ Spotify, Apple Music and Deezer don't allow downloads, so for their links emo pl
 - **Helpers:** emo downloads its helpers from GitHub into `%LOCALAPPDATA%\app.emo\bin`:
   - yt-dlp, the downloader, about 24 MB, the first time you paste a link. emo updates it at most once a day.
   - Deno, which yt-dlp needs for YouTube, the first time you paste a YouTube, Spotify, Apple Music or Deezer link. It's a 44 MB download and 97 MB on disk. emo skips it if Node.js 22 or later, or Deno, is already installed.
-- **Other data:** `%LOCALAPPDATA%\app.emo` also holds yt-dlp's cache and the song tab's volume. While the spotify tab is open it holds `spotify-level.json`, Spotify's volume-mixer level, so that emo can put it back even after a crash or a power cut; the file goes once the level is back.
+- **Other data:** `%LOCALAPPDATA%\app.emo` also holds yt-dlp's cache and the volume of each tab. While the spotify tab is open it holds `spotify-level.json`, Spotify's volume-mixer level, so that emo can put it back even after a crash or a power cut; the file goes once the level is back.
 
 emo updates itself when it starts: when a newer release is out, it downloads it from GitHub, checks it, and restarts as the new version within a few seconds.
 
 emo has no account, ads or tracking. It connects only to:
-- the sites of the links you paste;
+- the sites of the links you paste, for the song and its cover;
 - GitHub, for the helpers and for emo's own updates;
 - YouTube Music, Apple's song lookup and Deezer's song lookup, to match songs from Spotify, Apple Music and Deezer.
 
