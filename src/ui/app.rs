@@ -909,6 +909,13 @@ impl App {
         }
     }
 
+    /// Keeps a volume for the next launch. The end-to-end test's own volumes aren't the user's.
+    fn remember(&self, file: &str, level: f64) {
+        if !super::log::on() {
+            let _ = std::fs::write(self.app_data.join(file), level.to_string());
+        }
+    }
+
     /// Sets a slider to `fraction` of its range. `done`: the pointer was let go or a key pressed,
     /// which commits a seek.
     pub fn set_slider(&mut self, id: Id, fraction: f64, done: bool) {
@@ -922,14 +929,14 @@ impl App {
                 self.volume = round2(f);
                 self.player.set_volume(self.volume);
                 if done {
-                    let _ = std::fs::write(self.app_data.join(VOLUME_FILE), self.volume.to_string());
+                    self.remember(VOLUME_FILE, self.volume);
                 }
             }
             Id::LiveVolume => {
                 self.live_volume = round2(f);
                 self.player.set_live_volume(self.live_volume);
                 if done {
-                    let _ = std::fs::write(self.app_data.join(LIVE_VOLUME_FILE), self.live_volume.to_string());
+                    self.remember(LIVE_VOLUME_FILE, self.live_volume);
                 }
             }
             Id::Seek => {
