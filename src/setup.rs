@@ -196,13 +196,14 @@ fn run(mode: Mode, exe: &'static [u8]) {
             Mode::Install => w!("install emo"),
             Mode::Uninstall => w!("uninstall emo"),
         };
+        let (x, y) = crate::ui::spot().unwrap_or((CW_USEDEFAULT, CW_USEDEFAULT));
         let Ok(hwnd) = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             w!("emo setup"),
             title,
             style,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
+            x,
+            y,
             w,
             h,
             None,
@@ -269,8 +270,13 @@ fn run(mode: Mode, exe: &'static [u8]) {
         setup.show(Step::Ask, String::new());
         SETUP.with(|s| *s.borrow_mut() = Some(setup));
         crate::ui::title_bar(hwnd, &colors);
-        let _ = ShowWindow(hwnd, SW_SHOW);
-        let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(primary));
+        let show = if crate::ui::under_test() {
+            SW_SHOWNOACTIVATE
+        } else {
+            SW_SHOW
+        };
+        let _ = ShowWindow(hwnd, show);
+        focus(primary);
         let mut message = MSG::default();
         while GetMessageW(&mut message, None, 0, 0).as_bool() {
             if IsDialogMessageW(hwnd, &message).as_bool() {
@@ -595,14 +601,18 @@ impl Setup {
             // The folder, this exe included, goes once this window has closed.
             delete_later(&install_dir());
         }
-        let focus = if self.step == Step::Done && self.mode == Mode::Install {
+        focus(if self.step == Step::Done && self.mode == Mode::Install {
             self.primary
         } else {
             self.secondary
-        };
-        unsafe {
-            let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(focus));
-        }
+        });
+    }
+}
+
+/// Gives a control the keyboard, unless the end-to-end test runs the window while someone uses the PC.
+fn focus(control: HWND) {
+    if !crate::ui::under_test() {
+        let _ = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(control)) };
     }
 }
 

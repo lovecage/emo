@@ -1903,12 +1903,10 @@ fn setup(setup_exe: &Path, checks: &mut Checks) -> Result {
         let mut child = Command::new(exe)
             .args(args)
             .env("EMO_SETUP_TEST", &root)
+            .env("EMO_E2E", "1")
             .spawn()
             .map_err(|e| e.to_string())?;
         let hwnd = wait(|| window_of(child.id(), "emo setup")).ok_or("no setup window")?;
-        if let Some(area) = second_monitor() {
-            put(hwnd, area.left, area.top);
-        }
         unsafe {
             let window = automation.ElementFromHandle(hwnd).map_err(|e| e.to_string())?;
             let by = |property, value: &str| -> Option<IUIAutomationElement> {
@@ -1964,7 +1962,10 @@ fn setup(setup_exe: &Path, checks: &mut Checks) -> Result {
     );
 
     // Again, with the installed emo open: it closes and its exe is replaced.
-    let running = Command::new(&installed).spawn().map_err(|e| e.to_string())?;
+    let running = Command::new(&installed)
+        .env("EMO_E2E", "1")
+        .spawn()
+        .map_err(|e| e.to_string())?;
     wait(|| window_of(running.id(), "emo")).ok_or("the installed emo didn't open")?;
     drive(
         setup_exe,
