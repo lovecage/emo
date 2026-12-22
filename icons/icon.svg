@@ -1,13 +1,27 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
   <defs>
-    <linearGradient id="glow" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#c4b5fd"/>
+    <linearGradient id="ground" gradientUnits="userSpaceOnUse" x1="512" y1="32" x2="512" y2="992">
+      <stop offset="0" stop-color="#2a203c"/>
+      <stop offset="1" stop-color="#140f1c"/>
+    </linearGradient>
+    <linearGradient id="ring" gradientUnits="userSpaceOnUse" x1="132" y1="132" x2="892" y2="892">
+      <stop offset="0" stop-color="#cabcfd"/>
+      <stop offset="1" stop-color="#f0abfc"/>
+    </linearGradient>
+    <linearGradient id="skin" gradientUnits="userSpaceOnUse" x1="300" y1="300" x2="740" y2="800">
+      <stop offset="0" stop-color="#d9cffe"/>
       <stop offset="1" stop-color="#f0abfc"/>
     </linearGradient>
   </defs>
-  <rect x="64" y="64" width="896" height="896" rx="200" fill="#16121d"/>
-  <circle cx="512" cy="512" r="78" fill="url(#glow)"/>
-  <circle cx="512" cy="512" r="178" fill="none" stroke="url(#glow)" stroke-width="46" opacity="0.8"/>
-  <circle cx="512" cy="512" r="282" fill="none" stroke="url(#glow)" stroke-width="38" opacity="0.5"/>
-  <circle cx="512" cy="512" r="378" fill="none" stroke="url(#glow)" stroke-width="30" opacity="0.25"/>
+  <circle cx="512" cy="512" r="496" fill="url(#ground)"/>
+  <circle cx="512" cy="512" r="473" fill="none" stroke="url(#ring)" stroke-width="46"/>
+  <g transform="translate(-15.4 -34.3) scale(1.03)">
+    <path d="M192 560A320 320 0 0 1 832 560" fill="none" stroke="#cdb3fd" stroke-width="46"/>
+    <circle cx="512" cy="560" r="262" fill="url(#skin)"/>
+    <path d="M242.1 638.6C197.6 402.8 367.9 266.6 525.1 271.8C674.4 277 800.2 397.6 779.2 565.2C737.3 481.4 684.9 429 622 402.8C601.1 539 485.8 675.3 323.4 722.4C349.6 685.8 360 659.6 365.3 628.1C323.4 670 281.4 670 242.1 638.6Z" fill="#1a1524" stroke="#f0abfc" stroke-opacity=".55" stroke-width="7" stroke-linejoin="round"/>
+    <path d="M601.1 596.7C622 630.7 674.4 630.7 695.4 596.7" fill="none" stroke="#1a1524" stroke-width="26" stroke-linecap="round"/>
+    <path d="M527.7 717.2C548.7 704.1 580.1 704.1 601.1 717.2" fill="none" stroke="#1a1524" stroke-width="22" stroke-linecap="round"/>
+    <rect x="140" y="460" width="104" height="238" rx="47.8" fill="#cdb3fd"/>
+    <rect x="780" y="460" width="104" height="238" rx="47.8" fill="#cdb3fd"/>
+  </g>
 </svg>

@@ -19,8 +19,9 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, ID3D11BlendState, ID3D11Buffer, ID3D11Device, ID3D11DeviceContext, ID3D11PixelShader,
     ID3D11RasterizerState, ID3D11RenderTargetView, ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader,
     D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_SHADER_RESOURCE, D3D11_BLEND_DESC, D3D11_BLEND_INV_SRC_ALPHA,
-    D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, D3D11_BUFFER_DESC, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CULL_NONE,
-    D3D11_FILL_SOLID, D3D11_RASTERIZER_DESC, D3D11_RENDER_TARGET_BLEND_DESC, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC,
+    D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, D3D11_BUFFER_DESC, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_FLAG,
+    D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS, D3D11_CULL_NONE, D3D11_FILL_SOLID,
+    D3D11_RASTERIZER_DESC, D3D11_RENDER_TARGET_BLEND_DESC, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC,
     D3D11_USAGE_DEFAULT, D3D11_VIEWPORT,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
@@ -121,15 +122,22 @@ impl Gpu {
     unsafe fn make(hwnd: HWND, painter: &Painter, software: bool) -> windows::core::Result<Gpu> {
         unsafe {
             let (mut device, mut context) = (None, None);
+            // A driver's own threads help with big scenes. With one as small as this they cost the
+            // processor more than they save: 8.8% of one core instead of 5.4% (RTX 4090, 72 frames a
+            // second).
+            let (kind, threads) = if software {
+                (D3D_DRIVER_TYPE_WARP, D3D11_CREATE_DEVICE_FLAG(0))
+            } else {
+                (
+                    D3D_DRIVER_TYPE_HARDWARE,
+                    D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS,
+                )
+            };
             D3D11CreateDevice(
                 None::<&IDXGIAdapter>,
-                if software {
-                    D3D_DRIVER_TYPE_WARP
-                } else {
-                    D3D_DRIVER_TYPE_HARDWARE
-                },
+                kind,
                 HMODULE::default(),
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT | threads,
                 Some(&[D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0]),
                 D3D11_SDK_VERSION,
                 Some(&mut device),

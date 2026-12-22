@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="ground" gradientUnits="userSpaceOnUse" x1="512" y1="32" x2="512" y2="992">
+      <stop offset="0" stop-color="#2a203c"/>
+      <stop offset="1" stop-color="#140f1c"/>
+    </linearGradient>
+    <linearGradient id="ring" gradientUnits="userSpaceOnUse" x1="132" y1="132" x2="892" y2="892">
+      <stop offset="0" stop-color="#cabcfd"/>
+      <stop offset="1" stop-color="#f0abfc"/>
+    </linearGradient>
+    <linearGradient id="skin" gradientUnits="userSpaceOnUse" x1="300" y1="300" x2="740" y2="800">
+      <stop offset="0" stop-color="#d9cffe"/>
+      <stop offset="1" stop-color="#f0abfc"/>
+    </linearGradient>
+  </defs>
+  <circle cx="512" cy="512" r="496" fill="url(#ground)"/>
+  <circle cx="512" cy="512" r="466" fill="none" stroke="url(#ring)" stroke-width="60"/>
+  <g transform="translate(102.4 65.5) scale(0.8)">
+    <path d="M142 560A370 370 0 0 1 882 560" fill="none" stroke="#cdb3fd" stroke-width="92"/>
+    <circle cx="512" cy="560" r="330" fill="url(#skin)"/>
+    <path d="M172.1 659C116 362 330.5 190.4 528.5 197C716.6 203.6 875 355.4 848.6 566.6C795.8 461 729.8 395 650.6 362C624.2 533.6 479 705.2 274.4 764.6C307.4 718.4 320.6 685.4 327.2 645.8C274.4 698.6 221.6 698.6 172.1 659Z" fill="#1a1524"/>
+    <path d="M624.2 606.2C650.6 649.1 716.6 649.1 743 606.2" fill="none" stroke="#1a1524" stroke-width="74" stroke-linecap="round"/>
+    <rect x="67" y="421.4" width="150" height="330" rx="69" fill="#cdb3fd"/>
+    <rect x="807" y="421.4" width="150" height="330" rx="69" fill="#cdb3fd"/>
+  </g>
+</svg>
