@@ -3,6 +3,7 @@
 //! the limiter. Export renders the same chain offline, so the file sounds like what was heard.
 
 pub mod bass;
+pub mod beats;
 pub mod decode;
 pub mod limiter;
 pub mod live;
@@ -10,6 +11,7 @@ pub mod player;
 pub mod render;
 pub mod resample;
 pub mod reverb;
+pub mod spectrum;
 mod windows_decode;
 
 /// Speed slider range.
