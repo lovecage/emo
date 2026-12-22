@@ -93,6 +93,8 @@ const EMPTY_BOTTOM: f32 = 224.0;
 const EMPTY_REACH: f32 = 14.0;
 /// How far the first song's controls come up as they fade in, and the words before them go up.
 const RISE: f32 = 40.0;
+/// The share of the way after which the words are gone and the controls begin to show.
+const WORDS_GONE: f32 = 0.35;
 /// The status line over the rings' lower edge.
 const PILL_PAD: (f32, f32) = (14.0, 9.0);
 const PILL_GAP: f32 = 10.0;
@@ -374,8 +376,11 @@ pub fn turn(app: &App, frame: &Frame, width: f32, scroll: f32) -> Option<Turn> {
             tabs: false,
             from,
             to: f32::INFINITY,
-            open: ((0.0, RISE * (1.0 - fresh)), ((fresh - 0.3) / 0.7).max(0.0)),
-            left: ((0.0, -RISE * fresh), (1.0 - fresh / 0.4).max(0.0)),
+            open: (
+                (0.0, RISE * (1.0 - fresh)),
+                ((fresh - WORDS_GONE) / (1.0 - WORDS_GONE)).max(0.0),
+            ),
+            left: ((0.0, -RISE * fresh), (1.0 - fresh / WORDS_GONE).max(0.0)),
         });
     }
     // One song after another: only its names and its waveform are others.

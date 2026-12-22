@@ -27,12 +27,14 @@ emo draws its own window from Rust (`src/ui/`) with what Windows has: Direct3D 1
 - The window first opens at `WIDTH` × `HEIGHT` and can't be made smaller than `MIN_WIDTH` × `MIN_HEIGHT`, in device-independent pixels; it follows each monitor's scaling. After an update it opens where the old emo's window was (`docs/updates.md`).
 - The title bar is Windows' own, in the window's colour and without words (Windows 11), so snapping and its buttons work as in any window.
 
-## Changing tabs
+## One page for another
 
-- The two tabs' pages lie side by side, the song's on the left. A new tab slides one out and the other in over `TURN`, each fading with it, while the tabs' highlight slides along and the rings glide from their place on one page to that on the other. He stays in the middle and glances at the page coming in (`GLANCE`).
-- All of it follows one number, `App::page`, from 0 at the song tab to 1 at the spotify tab. Going back halfway turns the slide around from where it is.
-- The new tab is open from the first moment: its controls take clicks, keys and UI Automation where they will stand.
-- The page that leaves is the picture of it as it last was (`Gpu::show_page`), kept only while the pages slide.
+- **Another tab:** the two tabs' pages lie side by side, the song's on the left. One slides out and the other in over `TURN`, each fading with it, while the tabs' highlight slides along. Going back halfway turns the slide around from where it is.
+- **The first song:** over `ARRIVE`, the words with no song in go up and fade, and the song's controls come up from below once they're gone (`RISE`, `WORDS_GONE`). The ring that closed around him fades.
+- **One song after another:** only its cover, names and waveform fade over to the new ones. The controls below them stay as they are.
+- The rings and him glide from their place on one page to that on the other. How he holds his head has no part in it: he goes on nodding, or resting, as he was.
+- The new page is open from the first moment: its controls take clicks, keys and UI Automation where they will stand.
+- `App::change` moves all of it, and `view::turn` says where both pages are. The page that leaves is the picture of it as it last was (`Gpu::show_page`), kept only while they change. A song that comes in while the tabs slide is on its page at once.
 - When no frames are drawn, the pages change at once.
 
 ## The rings
@@ -75,7 +77,7 @@ Measured on 2026-12-22 (RTX 4090, 144 Hz screen, so 72 frames a second): a playi
 
 The link box is a Windows edit control, so typing, IME input, selection, undo and its right-click menu are Windows' own. Its right-click menu and selection colour are therefore Windows' rather than emo's. emo draws its box, border and placeholder; Enter loads the link and Tab moves on.
 
-Being a window of its own, it can't slide or fade with the page. It hides while the tabs change, and emo draws its words underneath it, which show in the meantime.
+Being a window of its own, it can't move or fade with its page. It waits outside the window (`OUTSIDE`) until the page stands, still taking keys if it had the focus, and emo draws its words underneath it, which show in the meantime.
 
 ## Keyboard and mouse
 
