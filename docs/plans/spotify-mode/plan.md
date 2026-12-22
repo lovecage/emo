@@ -9,9 +9,9 @@ emo plays the sound of the Spotify desktop app with its own speed and reverb, li
 - 2026-12-14: emo takes the sound coming out of the Spotify app and changes it ("What I want is that it gets the sound coming out of the app itself and modifies it"), rather than Spotify's web player inside emo. Go on the three phases below, with emo joining Spotify's sound every few seconds.
 - 2026-12-14: two tabs, song and spotify (layout A), with "a lowercase aesthetic".
 - 2026-12-14: a song from a link plays as soon as it is in, without a click on play.
-- 2026-12-14: the spotify tab gets no volume of its own, even though Spotify's slider is heard late when slowed ("no" to emo's slider there).
+- The spotify tab has a volume of its own, heard at once; Spotify's slider is heard late when slowed (`docs/live.md`).
 - 2026-12-17: the spotify tab names the song emo plays, so slowed down a song's title changes when its sound does ("A", over keeping Spotify's current song).
-- 2026-12-14: the song tab gets a volume control ("for the Song section, shouldnt there be a volume slider?"). In the spotify tab, Spotify's own volume slider sets the loudness ("shouldnt spotify volume slider decide the strength for the spotify side of emo?"), so that tab has none.
+- 2026-12-14: the song tab gets a volume control ("for the Song section, shouldnt there be a volume slider?").
 
 ## Design
 
