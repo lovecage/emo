@@ -18,7 +18,7 @@ const HOP: usize = 512;
 const SLOWEST: f32 = 55.0;
 const FASTEST: f32 = 110.0;
 /// How strongly the path holds to the pace.
-const TIGHTNESS: f32 = 100.0;
+const TIGHTNESS: f32 = 400.0;
 /// How well the pace must repeat, 0 to 1, for a song to have a beat at all.
 const CLEAR: f32 = 0.10;
 /// The live sound's memory, in seconds, how much of it the first guess needs, and how often it
