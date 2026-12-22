@@ -28,6 +28,10 @@ const BOOSTED_BELOW: f32 = 160.0;
 const BASS_BANDS: usize = 7;
 /// The highest bands over which one ear turns into the other.
 const SHARED: usize = 6;
+/// `Lift` takes this many seconds to forget most of a loud moment, and lifts no sound whose peaks
+/// stay under `LIFT_FLOOR`.
+const LIFT_MEMORY: f32 = 8.0;
+const LIFT_FLOOR: f32 = 3e-4;
 
 pub struct Spectrum {
     fft: Arc<dyn Fft<f32>>,
@@ -127,6 +131,30 @@ impl Spectrum {
     }
 }
 
+/// Brings live sound to the level of a song's own file (the spotify tab). Spotify's volume slider
+/// acts before emo hears the sound, and the rings and the beats shouldn't shrink with it.
+#[derive(Default)]
+pub struct Lift {
+    /// The loudest sample lately.
+    peak: f32,
+    /// The first frame not looked at yet.
+    next: i64,
+}
+
+impl Lift {
+    /// What to multiply the sound around frame `at` by, `dt` seconds after the last time.
+    pub fn follow(&mut self, frame: impl Fn(i64) -> [f32; 2], at: i64, dt: f32) -> f32 {
+        // As far ahead as the bands look.
+        let end = at + SIZE as i64 / 2;
+        let newest = (self.next.clamp(end - SIZE as i64, end)..end)
+            .flat_map(frame)
+            .fold(0.0, |peak: f32, sample| peak.max(sample.abs()));
+        self.next = end;
+        self.peak = newest.max(self.peak * (-dt / LIFT_MEMORY).exp()).max(LIFT_FLOOR);
+        1.0 / self.peak
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -165,6 +193,24 @@ mod tests {
         }
         let row = spectrum.heights();
         assert!(row[0] > 0.1 && (row[0] - row[HEIGHTS - 1]).abs() < 1e-6);
+    }
+
+    #[test]
+    fn quiet_live_sound_shows_as_loud_as_a_file() {
+        let bass = |volume: f32| {
+            let (mut spectrum, mut lift) = (Spectrum::default(), Lift::default());
+            for i in 0..60 {
+                let frame = |i: i64| [volume * tone(60.0, i); 2];
+                let gain = lift.follow(frame, i * 800, 1.0 / 60.0);
+                spectrum.step(|i| frame(i).map(|v| v * gain), i * 800, 48_000.0, 0.0, 1.0 / 60.0);
+            }
+            spectrum.bass()
+        };
+        assert!(bass(1.0) > 0.3);
+        assert!((bass(0.003) - bass(1.0)).abs() < 0.01);
+        assert!(bass(0.0) < 1e-3);
+        // What's left under a silence stays small.
+        assert!(bass(1e-5) < 0.5 * bass(1.0), "{}", bass(1e-5));
     }
 
     #[test]

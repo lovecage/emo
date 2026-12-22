@@ -20,6 +20,7 @@ use crate::sound::decode::decode;
 use crate::sound::live::Ring;
 use crate::sound::player::Player;
 use crate::sound::render::{render, Effects};
+use crate::sound::spectrum::Lift;
 use crate::sound::{waveform, Song, SPEED_MAX, SPEED_MIN};
 use crate::update;
 
@@ -240,6 +241,7 @@ pub struct App {
     live_played: (f64, f32),
     /// Finds the beat of Spotify's sound.
     listener: Listener,
+    lift: Lift,
     /// The rings and him.
     pub stage: Stage,
     clock: Clock,
@@ -313,6 +315,7 @@ impl App {
             live_cover_for: Default::default(),
             live_played: (0.0, 0.0),
             listener: Listener::default(),
+            lift: Lift::default(),
             stage: Stage::default(),
             clock: Clock::default(),
             hover: None,
@@ -431,7 +434,8 @@ impl App {
         }
         let rate = ring.rate as f64 * self.live_speed;
         let at = self.clock.follow(played, rate, dt);
-        let frame = |i: i64| ring.frame(i);
+        let lift = self.lift.follow(|i| ring.frame(i), at as i64, dt);
+        let frame = |i: i64| ring.frame(i).map(|v| v * lift);
         let sound = Sound {
             frame: &frame,
             at,
@@ -630,6 +634,7 @@ impl App {
             self.live_ring = Some(ring);
             self.live_played = (0.0, 0.0);
             self.listener = Listener::default();
+            self.lift = Lift::default();
             self.live_cover = None;
             self.live_cover_for = Default::default();
         } else {

@@ -60,8 +60,9 @@ const LINK_WAIT: Duration = Duration::from_secs(300);
 const RECORD_RATE: u32 = 48_000;
 /// How long `hold` holds emo's window thread.
 const HOLD: Duration = Duration::from_secs(4);
-/// A recorded sample below this is silence.
-const SILENT: f32 = 1e-4;
+/// A recorded sample below this share of the recording's loudest is silence: Spotify's own volume
+/// may be low.
+const SILENT: f32 = 1e-3;
 /// How long `skip` watches after each skip.
 const SKIP_WATCH: Duration = Duration::from_secs(10);
 /// emo should drop the old song's sound within this of Spotify's report of a skip, and name the new
@@ -1375,7 +1376,8 @@ fn seekback(emo: &mut Emo, args: &[String], checks: &mut Checks) -> Result {
     let last = clock() - 3 * 10_000_000;
     let from = heard.index(last).unwrap_or(heard.sound.len());
     let tail = &heard.sound[from.min(heard.sound.len())..];
-    let share = tail.iter().filter(|s| s.abs() > SILENT).count() as f64 / tail.len().max(1) as f64;
+    let silent = silent_below(&heard.sound);
+    let share = tail.iter().filter(|s| s.abs() > silent).count() as f64 / tail.len().max(1) as f64;
     println!(
         "    emo's sound, dB each 250 ms: {}",
         heard.levels(
@@ -1400,6 +1402,11 @@ fn seekback(emo: &mut Emo, args: &[String], checks: &mut Checks) -> Result {
     Ok(())
 }
 
+/// The level under which a sample of `sound` is silence.
+fn silent_below(sound: &[f32]) -> f32 {
+    SILENT * sound.iter().fold(0.0, |peak: f32, s| peak.max(s.abs()))
+}
+
 /// Holds emo's window thread while the spotify tab plays at 1×, as a held title-bar button holds it,
 /// and checks that emo's sound keeps playing: emo blocks its window thread on the test's message
 /// (`WM_E2E_HOLD`, with `EMO_E2E` set). Needs a Spotify app with a song; a paused one is played and
@@ -1419,9 +1426,10 @@ fn hold(emo: &mut Emo, checks: &mut Checks) -> Result {
             let _ = capture.read(&mut sound);
         }
         let frames = sound.len() / 2;
+        let silent = silent_below(&sound);
         let heard = sound
             .chunks_exact(2)
-            .filter(|f| f[0].abs() > SILENT || f[1].abs() > SILENT)
+            .filter(|f| f[0].abs() > silent || f[1].abs() > silent)
             .count();
         let power: f64 = sound.iter().map(|v| (*v as f64).powi(2)).sum();
         (
