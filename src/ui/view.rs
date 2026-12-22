@@ -99,20 +99,17 @@ const PILL_WORD_GAP: f32 = 12.0;
 /// The time one sweep of its busy bar takes, and the moving part's share of it.
 const SWEEP: f32 = 1.2;
 const SWEEP_SHARE: f32 = 0.3;
-/// The spotify tab: the state over the names, the bar of the sound held back, the note's gap.
+/// The spotify tab: the state over the names, the bar of the sound held back.
 const STATE_GAP: f32 = 6.0;
 const DOT: f32 = 8.0;
 const DOT_HALO: f32 = 4.0;
 const DOT_GAP: f32 = 8.0;
 const BEHIND_BAR: f32 = 4.0;
-const NOTE_GAP: f32 = 12.0;
 /// The keyboard focus ring: its width and its gap from the element.
 const FOCUS_RING: f32 = 2.0;
 const FOCUS_GAP: f32 = 2.0;
 /// The scroll bar drawn when the content is taller than the window.
 const SCROLLBAR: f32 = 4.0;
-
-const NOTE: &str = "spotify is turned down in the volume mixer while emo plays it. spotify's own volume slider still counts, but it's heard only once emo catches up. the song tab turns spotify back up.";
 
 /// The elements a click, a key or a screen reader can reach.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -820,14 +817,8 @@ impl Builder<'_> {
 
     // The spotify tab -----------------------------------------------------------------------------
 
-    fn note_height(&self) -> f32 {
-        self.text_height(NOTE, center(Style::Tiny), self.w)
-    }
-
     fn spotify_height(&self) -> f32 {
         BOTTOM
-            + self.note_height()
-            + NOTE_GAP
             + 2.0 * CARD
             + CARD_GAP
             + TRANSPORT_GAP
@@ -840,8 +831,7 @@ impl Builder<'_> {
 
     fn spotify(&mut self, app: &App, bottom: f32) {
         let (x, w, c) = (self.x, self.w, self.c);
-        let note = bottom - BOTTOM - self.note_height();
-        let pair = note - NOTE_GAP - CARD;
+        let pair = bottom - BOTTOM - CARD;
         let speed = pair - CARD_GAP - CARD;
         let transport = speed - TRANSPORT_GAP - TRANSPORT;
         let names = transport - NAMES_GAP - NAMES;
@@ -917,8 +907,6 @@ impl Builder<'_> {
             Rect::new(x, speed, w, CARD),
         );
         self.pair((Id::LiveReverb, app.live_reverb), (Id::LiveBass, app.live_bass), pair);
-        let h = self.note_height();
-        self.label("", NOTE, Rect::new(x, note, w, h), center(Style::Tiny), c.placeholder);
     }
 }
 
