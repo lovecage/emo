@@ -549,8 +549,8 @@ impl Builder<'_> {
         if let Some(status) = &app.status {
             self.pill(app, status, names - PILL_GAP);
         }
-        self.names(app, &song.names.title, &song.names.subtitle, names);
-        self.volume(Id::Volume, app.volume, names);
+        let volume = (Id::Volume, app.volume);
+        self.names(app, &song.names.title, &song.names.subtitle, volume, names);
 
         let playing = app.player.playing();
         self.play(Id::Play, playing, transport);
@@ -614,8 +614,8 @@ impl Builder<'_> {
         }
     }
 
-    /// The cover and the names beside it, with room for the volume at the end of the title.
-    fn names(&mut self, app: &App, title: &str, subtitle: &str, y: f32) {
+    /// The cover, title and artist, and the volume at the end of the title's line.
+    fn names(&mut self, app: &App, title: &str, subtitle: &str, volume: (Id, f64), y: f32) {
         let (mut x, c) = (self.x, self.c);
         let mut room = self.w - VOLUME - VOLUME_GAP - SPEAKER - COVER_GAP;
         if app.cover().is_some() {
@@ -648,9 +648,10 @@ impl Builder<'_> {
                 c.muted,
             );
         }
+        self.volume(volume.0, volume.1, top);
     }
 
-    /// The speaker and the volume slider, at the end of the title's line.
+    /// The speaker and the volume slider, in the middle of a title's line that starts at `y`.
     fn volume(&mut self, id: Id, volume: f64, y: f32) {
         let line = Style::Title.line();
         let x = self.x + self.w - VOLUME;
@@ -884,8 +885,7 @@ impl Builder<'_> {
                     c.muted,
                 );
                 let title = if title.is_empty() { "spotify" } else { title };
-                self.names(app, title, artist, names);
-                self.volume(Id::LiveVolume, app.live_volume, names);
+                self.names(app, title, artist, (Id::LiveVolume, app.live_volume), names);
                 self.play(Id::LivePlay, *playing, transport);
                 let (bx, bw) = self.beside_play();
                 let line = Style::Tiny.line();
@@ -1257,11 +1257,12 @@ fn focus_ring(painter: &Painter, element: &Element, r: Rect, c: &Colors) {
 /// Where the text goes inside the link box, for Windows' edit control.
 pub fn link_text(link: Rect) -> Rect {
     let line = Style::Body.line();
-    // The arrow button is as wide as the box is high.
+    // The arrow button is as wide as the box is high, and its focus ring needs room too.
+    let arrow = link.h + FOCUS_GAP + FOCUS_RING;
     Rect::new(
         link.x + LINK_PAD,
         link.y + (link.h - line) / 2.0,
-        (link.w - LINK_PAD - link.h).max(0.0),
+        (link.w - LINK_PAD - arrow).max(0.0),
         line,
     )
 }

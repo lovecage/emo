@@ -242,6 +242,8 @@ pub struct Shell {
     /// The session is locked or on another screen; the display is off.
     away: bool,
     display_off: bool,
+    /// The graphics driver has given back what it kept ready, as nobody sees the window.
+    resting: bool,
     /// Other windows cover this one, as of `looked`.
     covered: bool,
     looked: Instant,
@@ -368,9 +370,12 @@ impl Shell {
         if go != self.ticking.is_some() {
             self.ticking = go.then(Instant::now);
             self.ticker.turn(go);
-            if let Some(gpu) = self.gpu.as_mut().filter(|_| !seen) {
-                gpu.rest();
-            }
+        }
+        if seen {
+            self.resting = false;
+        } else if let Some(gpu) = self.gpu.as_mut().filter(|_| !self.resting) {
+            gpu.rest();
+            self.resting = true;
         }
         let playing = self.app.sounding();
         let blink = Duration::from_secs_f32(self.app.stage.blink_in.max(0.1));
@@ -1168,6 +1173,7 @@ pub fn run(app_data: PathBuf, handoff: Option<Handoff>) {
                 no_animations: no_animations(),
                 away: false,
                 display_off: false,
+                resting: false,
                 covered: false,
                 looked: Instant::now(),
                 timers: [None; 5],
