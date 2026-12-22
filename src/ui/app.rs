@@ -386,7 +386,12 @@ impl App {
         if self.tab == Tab::Spotify {
             return self.move_live_stage(dt, look);
         }
-        let idle = self.song.is_none();
+        // While a song or an update loads, the rings stand as circles around the ring that fills.
+        let loads = self
+            .status
+            .as_ref()
+            .is_some_and(|s| matches!(s.kind, StatusKind::Busy | StatusKind::Progress));
+        let idle = self.song.is_none() && !loads;
         let song = self.player.song().filter(|_| self.player.playing()).cloned();
         let Some(song) = song else {
             return self.stage.step(dt, None, self.reverb as f32, idle, look);
