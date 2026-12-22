@@ -147,6 +147,16 @@ impl Win {
         }
     }
 
+    /// The words that show in the link box, and whether they are its placeholder.
+    pub fn link_words(&self) -> (String, bool) {
+        let text = self.link_text();
+        if text.is_empty() {
+            (PLACEHOLDER.with(|p| *p.borrow()).to_string(), true)
+        } else {
+            (text, false)
+        }
+    }
+
     pub fn set_link_text(&self, text: &str) {
         let wide = wide(text);
         unsafe {
@@ -371,6 +381,11 @@ impl Shell {
             self.ticking = go.then(Instant::now);
             self.ticker.turn(go);
         }
+        // No frames will slide the pages: the open tab's is just there.
+        if !go && self.app.turning() {
+            self.app.turn(f32::INFINITY);
+            self.relayout();
+        }
         if seen {
             self.resting = false;
         } else if let Some(gpu) = self.gpu.as_mut().filter(|_| !self.resting) {
@@ -539,7 +554,10 @@ impl Shell {
         } else {
             app.started.elapsed().as_secs_f32()
         };
-        if gpu.fit(&mut self.painter, size, self.dpi as f32).ok()? || self.dirty {
+        let fitted = gpu.fit(&mut self.painter, size, self.dpi as f32).ok()?;
+        let turn = view::turn(app, view.0, scroll);
+        gpu.show_page(app.tab == Tab::Spotify, turn.is_some()).ok()?;
+        if fitted || self.dirty {
             let now = Now {
                 app,
                 focus: app.focus.filter(|_| app.focus_visible),
@@ -565,7 +583,7 @@ impl Shell {
         };
         // A contrast theme gets its plain ground.
         let rings = colors.edge.is_none().then_some((&app.stage, place));
-        gpu.frame(&mut self.painter, rings, palette, |painter| {
+        gpu.frame(&mut self.painter, rings, palette, turn, |painter| {
             view::paint_middle(frame, painter, colors, app.stage.pose, time, scroll);
         })
         .then_some(())

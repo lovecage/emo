@@ -4,7 +4,7 @@
 
 use super::app::{App, LiveView, Status, StatusKind, Tab};
 use super::colors::Colors;
-use super::gpu::Place;
+use super::gpu::{Place, Turn};
 use super::paint::{mix, Align, Color, Icon, Paint, Painter, Rect, Style, Text, ICON_BOX};
 
 /// The space beside the content, and the widest it gets.
@@ -165,6 +165,8 @@ impl Id {
 pub enum Look {
     Logo,
     TabStrip,
+    /// The ground under the open tab's word.
+    TabLit,
     Tab {
         label: &'static str,
         selected: bool,
@@ -298,14 +300,26 @@ pub fn build(app: &App, painter: &Painter, colors: &Colors, width: f32, height: 
         top: 0.0,
     };
     // The rows go from the window's bottom up, and the rings get what's left over them.
-    let rows = match app.tab {
+    let rows = |tab: Tab| match tab {
         Tab::Song if app.song.is_none() => EMPTY_BOTTOM,
         Tab::Song => b.song_height(),
         Tab::Spotify => b.spotify_height() + STAGE_GAP,
     };
-    let content = height.max(STAGE_TOP + STAGE_MIN + rows);
-    let stage = Rect::new(0.0, STAGE_TOP, width, content - rows - STAGE_TOP);
-    b.top = stage.bottom();
+    let content = |tab: Tab| height.max(STAGE_TOP + STAGE_MIN + rows(tab));
+    let stage = |tab: Tab| {
+        let stage = Rect::new(0.0, STAGE_TOP, width, content(tab) - rows(tab) - STAGE_TOP);
+        Place {
+            area: Rect::new(0.0, 0.0, width, stage.bottom() + STAGE_SINK),
+            centre: (width / 2.0, stage.y + STAGE_MIDDLE * stage.h),
+            unit: (width / STAGE_WIDTH)
+                .min(stage.h / STAGE_HEIGHT)
+                .clamp(STAGE_SCALE.0, STAGE_SCALE.1),
+        }
+    };
+    let (content, top) = (content(app.tab), stage(app.tab).area.bottom() - STAGE_SINK);
+    // While the pages slide, the rings glide from one tab's place to the other's.
+    let stage = stage(Tab::Song).towards(stage(Tab::Spotify), app.page());
+    b.top = top;
     b.header(app);
     let mut loading = None;
     match app.tab {
@@ -313,19 +327,25 @@ pub fn build(app: &App, painter: &Painter, colors: &Colors, width: f32, height: 
         Tab::Song => b.song(app, content),
         Tab::Spotify => b.spotify(app, content),
     }
-    let unit = (width / STAGE_WIDTH)
-        .min(stage.h / STAGE_HEIGHT)
-        .clamp(STAGE_SCALE.0, STAGE_SCALE.1);
     Frame {
         elements: b.elements,
         height: content,
-        stage: Place {
-            area: Rect::new(0.0, 0.0, width, stage.bottom() + STAGE_SINK),
-            centre: (width / 2.0, stage.y + STAGE_MIDDLE * stage.h),
-            unit,
-        },
+        stage,
         loading,
     }
+}
+
+/// Where the two tabs' pages are while they slide, in a window `width` wide; `None` once the open
+/// tab's stands still.
+pub fn turn(app: &App, width: f32, scroll: f32) -> Option<Turn> {
+    let page = app.page();
+    // As far as the page is wide, so one never lies over the other.
+    let way = width.min(CONTENT_MAX + 2.0 * SIDE);
+    app.turning().then_some(Turn {
+        header: HEADER_MIDDLE + TABS_HEIGHT / 2.0 + FOCUS_GAP + FOCUS_RING - scroll,
+        song: (-page * way, 1.0 - page),
+        spotify: ((1.0 - page) * way, page),
+    })
 }
 
 struct Builder<'a> {
@@ -428,6 +448,14 @@ impl Builder<'_> {
         );
         self.push(None, strip, Look::TabStrip, "");
         let mut x = strip.x + TABS_PAD;
+        let page = app.page();
+        let lit = Rect::new(
+            x + widths[0] * page,
+            strip.y + TABS_PAD,
+            widths[0] + (widths[1] - widths[0]) * page,
+            TABS_HEIGHT - 2.0 * TABS_PAD,
+        );
+        self.push(None, lit, Look::TabLit, "");
         for ((id, label, tab), w) in tabs.into_iter().zip(widths) {
             let selected = app.tab == tab;
             self.push(
@@ -969,15 +997,20 @@ pub fn paint(frame: &Frame, painter: &Painter, c: &Colors, now: &Now) {
         match &element.look {
             Look::Logo => painter.text("emo", r, Text::new(Style::Logo), c.glow()),
             Look::TabStrip => card(painter, c, r, r.h / 2.0, c.panel),
+            Look::TabLit => {
+                let ground = if c.edge.is_some() { c.one } else { c.button_lit };
+                painter.fill(r, r.h / 2.0, Paint::Solid(ground));
+            }
             Look::Tab { label, selected } => {
-                if *selected {
-                    let ground = if c.edge.is_some() { c.one } else { c.button_lit };
-                    painter.fill(r, r.h / 2.0, Paint::Solid(ground));
-                }
+                let page = app.page();
+                let open = if element.id == Some(Id::TabSpotify) {
+                    page
+                } else {
+                    1.0 - page
+                };
                 let color = match (selected, c.edge) {
                     (true, Some(_)) => c.on_glow,
-                    (true, None) => c.text,
-                    _ => mix(c.muted, c.text, lit),
+                    _ => mix(c.muted, c.text, lit.max(open)),
                 };
                 centered(painter, label, r, Style::SmallBold, color);
             }
@@ -986,6 +1019,12 @@ pub fn paint(frame: &Frame, painter: &Painter, c: &Colors, now: &Now) {
                 if app.link_focused {
                     painter.border(r, BOX_RADIUS, mix(c.panel, c.one, 0.5));
                 }
+                // The edit control covers its words, but while the page slides it's hidden.
+                let ((words, hint), inner) = (app.win.link_words(), link_text(r));
+                let color = if hint { c.placeholder } else { c.text };
+                painter.clip(inner);
+                painter.text(&words, inner, Text::new(Style::Body), Paint::Solid(color));
+                painter.unclip();
             }
             Look::Arrow { raised } => {
                 let radius = BOX_RADIUS - ARROW_INSET + 1.0;

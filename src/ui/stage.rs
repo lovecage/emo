@@ -37,6 +37,8 @@ const LOOK_UP: f32 = -15.0;
 /// One shake of the head: its seconds and its turn in radians.
 const SHAKE: f32 = 0.75;
 const SHAKE_TURN: f32 = 0.38;
+/// How far he turns, in radians, to the page that slides in when the tab changes.
+const GLANCE: f32 = 0.5;
 /// Seconds after the sound stops before his eye opens, the time it takes, and one blink's.
 const EYE_WAIT: f32 = 0.35;
 const EYE_OPEN: f32 = 0.18;
@@ -75,6 +77,9 @@ pub struct Stage {
     sway: f32,
     dip: f32,
     look: f32,
+    /// How far he should glance to the side now, from -1 (left) to 1, and how far he does.
+    pub glance: f32,
+    glanced: f32,
     /// Seconds: into a shake, into the sway, since the sound stopped, to the next blink, into one.
     shake: Option<f32>,
     swayed: f32,
@@ -115,7 +120,7 @@ fn ease(value: &mut f32, target: f32, speed: f32, dt: f32) {
 }
 
 /// `value` moved towards `target` in a straight line, all the way in `seconds`.
-fn slide(value: &mut f32, target: f32, seconds: f32, dt: f32) {
+pub fn slide(value: &mut f32, target: f32, seconds: f32, dt: f32) {
     let step = dt / seconds;
     *value += (target - *value).clamp(-step, step);
 }
@@ -140,6 +145,8 @@ impl Default for Stage {
             sway: 0.0,
             dip: 0.0,
             look: 0.0,
+            glance: 0.0,
+            glanced: 0.0,
             shake: None,
             swayed: 0.0,
             quiet: EYE_WAIT,
@@ -251,10 +258,12 @@ impl Stage {
         self.pose.pitch = (tilt * (1.0 - self.look) + LOOK_UP * self.look).to_radians();
         self.pose.roll = (self.sway * SWAY * swing.sin()).to_radians();
         self.shake = self.shake.map(|t| t + dt).filter(|t| *t < SHAKE);
-        self.pose.yaw = self.shake.map_or(0.0, |t| {
+        ease(&mut self.glanced, self.glance, 14.0, dt);
+        let shake = self.shake.map_or(0.0, |t| {
             let t = t / SHAKE;
             SHAKE_TURN * (TAU * 2.0 * t).sin() * (1.0 - t)
         });
+        self.pose.yaw = shake + GLANCE * self.glanced;
 
         // The hair is where the head was a moment ago.
         for tilt in &mut self.tilts {

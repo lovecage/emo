@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Instant;
 
-use super::stage::{Clock, Sound, Stage};
+use super::stage::{slide, Clock, Sound, Stage};
 use super::view::{Bar, Id};
 use super::window::{Notifier, Win};
 use crate::cover::{Cover, Palette};
@@ -34,6 +34,8 @@ const LIGHT: f32 = 0.12;
 const BAR_GROWTH: f32 = 0.2;
 /// The seconds one wave takes to grow out of the speaker, or its cross to be drawn.
 const SPEAKER_STEP: f32 = 0.15;
+/// The seconds one tab's page takes to slide out and the other's in.
+const TURN: f32 = 0.42;
 /// The parts of a song measured for its waveform: more than the window has room for.
 const WAVE_PARTS: usize = 1024;
 /// Spotify's sound has stopped once the player hasn't moved on for this many seconds.
@@ -261,6 +263,8 @@ pub struct App {
     bar_fill: Growth,
     /// What the speaker beside the volume shows, on its way to `speaker_level` (view.rs, `speaker`).
     pub speaker: f32,
+    /// The page shown: 0 is the song tab's, 1 the spotify tab's, and in between they slide.
+    page: f32,
 }
 
 impl App {
@@ -328,10 +332,41 @@ impl App {
             lights: Lights::default(),
             bar_fill: Growth::default(),
             speaker: speaker_level(volume),
+            page: 0.0,
         }
     }
 
     // What moves ----------------------------------------------------------------------------------
+
+    /// How far the pages have slid, 0 for the song tab's to 1 for the spotify tab's.
+    pub fn page(&self) -> f32 {
+        self.page * self.page * (3.0 - 2.0 * self.page)
+    }
+
+    /// Whether one tab's page is still sliding out and the other's in.
+    pub fn turning(&self) -> bool {
+        self.page != self.open_page()
+    }
+
+    fn open_page(&self) -> f32 {
+        match self.tab {
+            Tab::Song => 0.0,
+            Tab::Spotify => 1.0,
+        }
+    }
+
+    /// Slides the pages `dt` seconds on.
+    pub fn turn(&mut self, dt: f32) {
+        if !self.turning() {
+            return;
+        }
+        let open = self.open_page();
+        slide(&mut self.page, open, TURN, dt);
+        // The link box's edit is a window of its own: it waits until its page stands still.
+        if !self.turning() && self.tab == Tab::Song {
+            self.win.show_link(true);
+        }
+    }
 
     /// Moves the controls `dt` seconds on. Returns whether one of them looks different.
     pub fn step(&mut self, dt: f32) -> bool {
@@ -339,8 +374,9 @@ impl App {
         let moved = self.controls_moving();
         self.lights.step(lit, dt);
         self.bar_fill.step(dt);
-        let step = dt / SPEAKER_STEP;
-        self.speaker += (self.speaker_level() - self.speaker).clamp(-step, step);
+        let level = self.speaker_level();
+        slide(&mut self.speaker, level, SPEAKER_STEP, dt);
+        self.turn(dt);
         moved
     }
 
@@ -354,7 +390,11 @@ impl App {
     }
 
     fn controls_moving(&self) -> bool {
-        self.lights.moving(self.lit()) || self.bar_fill.moving() || self.speaker != self.speaker_level() || self.busy()
+        self.lights.moving(self.lit())
+            || self.bar_fill.moving()
+            || self.speaker != self.speaker_level()
+            || self.turning()
+            || self.busy()
     }
 
     /// The speaker's level for the open tab's volume.
@@ -386,6 +426,9 @@ impl App {
     /// Moves the rings and him `dt` seconds on, to the sound heard now.
     pub fn move_stage(&mut self, dt: f32) {
         let look = self.dragging_over;
+        // He glances at the page that slides in.
+        let side = 2.0 * self.open_page() - 1.0;
+        self.stage.glance = side * (std::f32::consts::PI * self.page).sin();
         if self.tab == Tab::Spotify {
             return self.move_live_stage(dt, look);
         }
@@ -617,7 +660,9 @@ impl App {
         }
         self.tab = tab;
         self.format_open = false;
-        self.win.show_link(tab == Tab::Song);
+        if tab == Tab::Spotify {
+            self.win.show_link(false);
+        }
         if tab == Tab::Spotify {
             if self.player.playing() {
                 self.player.pause();

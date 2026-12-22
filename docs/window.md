@@ -27,6 +27,14 @@ emo draws its own window from Rust (`src/ui/`) with what Windows has: Direct3D 1
 - The window first opens at `WIDTH` × `HEIGHT` and can't be made smaller than `MIN_WIDTH` × `MIN_HEIGHT`, in device-independent pixels; it follows each monitor's scaling. After an update it opens where the old emo's window was (`docs/updates.md`).
 - The title bar is Windows' own, in the window's colour and without words (Windows 11), so snapping and its buttons work as in any window.
 
+## Changing tabs
+
+- The two tabs' pages lie side by side, the song's on the left. A new tab slides one out and the other in over `TURN`, each fading with it, while the tabs' highlight slides along and the rings glide from their place on one page to that on the other. He stays in the middle and glances at the page coming in (`GLANCE`).
+- All of it follows one number, `App::page`, from 0 at the song tab to 1 at the spotify tab. Going back halfway turns the slide around from where it is.
+- The new tab is open from the first moment: its controls take clicks, keys and UI Automation where they will stand.
+- The page that leaves is the picture of it as it last was (`Gpu::show_page`), kept only while the pages slide.
+- When no frames are drawn, the pages change at once.
+
 ## The rings
 
 - Each ring is the song's levels at one moment, bass at the bottom and treble at the top, the left ear on the left and the right ear on the right (`sound::spectrum`, `docs/sound.md`). A new one starts at the middle every `ROW_EVERY` of song and moves out, so a slowed song's rings move slower.
@@ -66,6 +74,8 @@ Measured on 2026-12-22 (RTX 4090, 144 Hz screen, so 72 frames a second): a playi
 ## The link box
 
 The link box is a Windows edit control, so typing, IME input, selection, undo and its right-click menu are Windows' own. Its right-click menu and selection colour are therefore Windows' rather than emo's. emo draws its box, border and placeholder; Enter loads the link and Tab moves on.
+
+Being a window of its own, it can't slide or fade with the page. It hides while the tabs change, and emo draws its words underneath it, which show in the meantime.
 
 ## Keyboard and mouse
 

@@ -111,7 +111,7 @@ impl Rect {
         Rect::new(self.x, self.y + dy, self.w, self.h)
     }
 
-    fn d2d(&self) -> D2D_RECT_F {
+    pub fn d2d(&self) -> D2D_RECT_F {
         D2D_RECT_F {
             left: self.x,
             top: self.y,

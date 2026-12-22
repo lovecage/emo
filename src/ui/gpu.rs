@@ -5,7 +5,7 @@
 use windows::core::Interface;
 use windows::Win32::Foundation::{HMODULE, HWND};
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_ALPHA_MODE_IGNORE, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT, D2D_SIZE_U,
+    D2D1_ALPHA_MODE, D2D1_ALPHA_MODE_IGNORE, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT, D2D_SIZE_U,
 };
 use windows::Win32::Graphics::Direct2D::{
     ID2D1Bitmap1, ID2D1DeviceContext, D2D1_BITMAP_OPTIONS, D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET,
@@ -50,6 +50,28 @@ pub struct Place {
     pub centre: (f32, f32),
     /// One unit of the drawing.
     pub unit: f32,
+}
+
+impl Place {
+    /// `t` of the way from this place to another.
+    pub fn towards(self, to: Place, t: f32) -> Place {
+        let mix = |from: f32, to: f32| from + (to - from) * t;
+        let (a, b) = (self.area, to.area);
+        Place {
+            area: Rect::new(mix(a.x, b.x), mix(a.y, b.y), mix(a.w, b.w), mix(a.h, b.h)),
+            centre: (mix(self.centre.0, to.centre.0), mix(self.centre.1, to.centre.1)),
+            unit: mix(self.unit, to.unit),
+        }
+    }
+}
+
+/// The two tabs' pages on their way past each other: how far to the side each is, in DIPs, and its
+/// opacity. What's above `header` stands still.
+#[derive(Clone, Copy)]
+pub struct Turn {
+    pub header: f32,
+    pub song: (f32, f32),
+    pub spotify: (f32, f32),
 }
 
 /// The shaders' numbers, as `Stage` in stage.hlsl lays them out.
@@ -97,6 +119,10 @@ struct Surfaces {
     back_view: ID3D11RenderTargetView,
     back: ID2D1Bitmap1,
     controls: ID2D1Bitmap1,
+    /// Whether `controls` holds the spotify tab's page, and the other tab's as it last was, while the
+    /// pages slide.
+    spotify: bool,
+    other: Option<ID2D1Bitmap1>,
 }
 
 /// A value a Windows call fills in, or an error where it left none.
@@ -285,41 +311,55 @@ impl Gpu {
             let mut back_view = None;
             self.device
                 .CreateRenderTargetView(&buffer, None, Some(&mut back_view))?;
-            let properties = |alpha, options: D2D1_BITMAP_OPTIONS| D2D1_BITMAP_PROPERTIES1 {
-                pixelFormat: D2D1_PIXEL_FORMAT {
-                    format: DXGI_FORMAT(DXGI_FORMAT_B8G8R8A8_UNORM.0),
-                    alphaMode: alpha,
-                },
-                dpiX: dpi,
-                dpiY: dpi,
-                bitmapOptions: options,
-                ..Default::default()
-            };
             let surface: IDXGISurface = buffer.cast()?;
             let back = self.d2d.CreateBitmapFromDxgiSurface(
                 &surface,
                 Some(&properties(
+                    dpi,
                     D2D1_ALPHA_MODE_IGNORE,
                     D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
                 )),
             )?;
-            let controls = self.d2d.CreateBitmap(
-                D2D_SIZE_U {
-                    width: size.0,
-                    height: size.1,
-                },
-                None,
-                0,
-                &properties(D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BITMAP_OPTIONS_TARGET),
-            )?;
+            let controls = self.layer(size, dpi)?;
             self.surfaces = Some(Surfaces {
                 back_view: made(back_view)?,
                 back,
                 controls,
+                spotify: false,
+                other: None,
             });
         }
         (self.size, self.dpi) = (size, dpi);
         Ok(true)
+    }
+
+    /// A clear layer as big as the window.
+    fn layer(&self, (width, height): (u32, u32), dpi: f32) -> windows::core::Result<ID2D1Bitmap1> {
+        let kind = properties(dpi, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BITMAP_OPTIONS_TARGET);
+        unsafe { self.d2d.CreateBitmap(D2D_SIZE_U { width, height }, None, 0, &kind) }
+    }
+
+    /// Takes the controls for one tab's page. The other's is kept as it last was while the pages
+    /// slide (`turning`).
+    pub fn show_page(&mut self, spotify: bool, turning: bool) -> windows::core::Result<()> {
+        let Some(mut surfaces) = self.surfaces.take() else {
+            return Ok(());
+        };
+        if surfaces.spotify != spotify {
+            surfaces.spotify = spotify;
+            if turning {
+                let page = match surfaces.other.take() {
+                    Some(page) => page,
+                    None => self.layer(self.size, self.dpi)?,
+                };
+                surfaces.other = Some(std::mem::replace(&mut surfaces.controls, page));
+            }
+        }
+        if !turning {
+            surfaces.other = None;
+        }
+        self.surfaces = Some(surfaces);
+        Ok(())
     }
 
     /// Draws the controls into their layer, which starts out clear.
@@ -333,12 +373,14 @@ impl Gpu {
     }
 
     /// Draws one whole frame and shows it. `middle` draws between the rings and the controls.
-    /// `None` for `rings` leaves the window's plain colour. False when the device was lost.
+    /// `None` for `rings` leaves the window's plain colour. `turn`: the tabs' pages are sliding. False
+    /// when the device was lost.
     pub fn frame(
         &mut self,
         painter: &mut Painter,
         rings: Option<(&Stage, Place)>,
         palette: Palette,
+        turn: Option<Turn>,
         middle: impl FnOnce(&Painter),
     ) -> bool {
         let Some(surfaces) = &self.surfaces else { return false };
@@ -352,15 +394,30 @@ impl Gpu {
             painter.clear(palette.background);
         }
         middle(painter);
-        unsafe {
-            self.d2d.DrawBitmap(
-                &surfaces.controls,
-                None,
-                1.0,
-                D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
-                None,
-                None,
-            );
+        let scale = self.dpi / 96.0;
+        let (width, height) = (self.size.0 as f32 / scale, self.size.1 as f32 / scale);
+        // One part of a layer, from `top` to `bottom`, drawn `aside` in whole pixels.
+        let part = |layer: &ID2D1Bitmap1, top: f32, bottom: f32, (aside, opacity): (f32, f32)| {
+            let from = Rect::new(0.0, top, width, bottom - top).d2d();
+            let to = Rect::new((aside * scale).round() / scale, top, width, bottom - top).d2d();
+            let sharp = D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR;
+            unsafe { self.d2d.DrawBitmap(layer, Some(&to), opacity, sharp, Some(&from), None) };
+        };
+        match turn {
+            Some(turn) => {
+                let header = (turn.header * scale).round() / scale;
+                let (open, left) = if surfaces.spotify {
+                    (turn.spotify, turn.song)
+                } else {
+                    (turn.song, turn.spotify)
+                };
+                part(&surfaces.controls, 0.0, header, (0.0, 1.0));
+                part(&surfaces.controls, header, height, open);
+                if let Some(other) = &surfaces.other {
+                    part(other, header, height, left);
+                }
+            }
+            None => part(&surfaces.controls, 0.0, height, (0.0, 1.0)),
         }
         painter.end() && unsafe { self.chain.Present(0, DXGI_PRESENT(0)) }.is_ok()
     }
@@ -436,6 +493,19 @@ impl Gpu {
                 device.Trim();
             }
         }
+    }
+}
+
+fn properties(dpi: f32, alpha: D2D1_ALPHA_MODE, options: D2D1_BITMAP_OPTIONS) -> D2D1_BITMAP_PROPERTIES1 {
+    D2D1_BITMAP_PROPERTIES1 {
+        pixelFormat: D2D1_PIXEL_FORMAT {
+            format: DXGI_FORMAT(DXGI_FORMAT_B8G8R8A8_UNORM.0),
+            alphaMode: alpha,
+        },
+        dpiX: dpi,
+        dpiY: dpi,
+        bitmapOptions: options,
+        ..Default::default()
     }
 }
 
