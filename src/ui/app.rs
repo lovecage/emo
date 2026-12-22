@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Instant;
 
-use super::stage::{slide, Clock, Sound, Stage};
+use super::stage::{slide, smooth, Clock, Sound, Stage};
 use super::view::{Bar, Id};
 use super::window::{Notifier, Win};
 use crate::cover::{Cover, Palette};
@@ -36,6 +36,8 @@ const BAR_GROWTH: f32 = 0.2;
 const SPEAKER_STEP: f32 = 0.15;
 /// The seconds one tab's page takes to slide out and the other's in.
 const TURN: f32 = 0.42;
+/// The seconds a song takes to come in, over what stood there before.
+const ARRIVE: f32 = 0.6;
 /// The parts of a song measured for its waveform: more than the window has room for.
 const WAVE_PARTS: usize = 1024;
 /// Spotify's sound has stopped once the player hasn't moved on for this many seconds.
@@ -265,6 +267,12 @@ pub struct App {
     pub speaker: f32,
     /// The page shown: 0 is the song tab's, 1 the spotify tab's, and in between they slide.
     page: f32,
+    /// The same for the song tab: 0 is its page with no song in, 1 a song's.
+    filled: f32,
+    /// How far the last song has come in, 1 once it's there.
+    fresh: f32,
+    /// The ring around him as it was when the first song came in.
+    pub last_ring: Option<Bar>,
 }
 
 impl App {
@@ -333,14 +341,17 @@ impl App {
             bar_fill: Growth::default(),
             speaker: speaker_level(volume),
             page: 0.0,
+            filled: 0.0,
+            fresh: 1.0,
+            last_ring: None,
         }
     }
 
     // What moves ----------------------------------------------------------------------------------
 
-    /// How far the pages have slid, 0 for the song tab's to 1 for the spotify tab's.
+    /// How far the tabs' pages have slid, 0 for the song tab's to 1 for the spotify tab's.
     pub fn page(&self) -> f32 {
-        self.page * self.page * (3.0 - 2.0 * self.page)
+        smooth(self.page)
     }
 
     /// Whether one tab's page is still sliding out and the other's in.
@@ -355,17 +366,45 @@ impl App {
         }
     }
 
-    /// Slides the pages `dt` seconds on.
-    pub fn turn(&mut self, dt: f32) {
-        if !self.turning() {
-            return;
+    /// How far the song tab has gone from its page with no song in, 0, to a song's, 1.
+    pub fn filled(&self) -> f32 {
+        smooth(self.filled)
+    }
+
+    fn full(&self) -> f32 {
+        if self.song.is_some() {
+            1.0
+        } else {
+            0.0
         }
-        let open = self.open_page();
+    }
+
+    /// How far a song that has just come in shows, 0 to 1.
+    pub fn fresh(&self) -> f32 {
+        smooth(self.fresh)
+    }
+
+    /// Whether the link box is on its way somewhere: its page slides, or a song's page comes in.
+    pub fn link_moves(&self) -> bool {
+        self.turning() || self.filled != self.full()
+    }
+
+    /// Whether one page still takes another's place.
+    pub fn changing(&self) -> bool {
+        self.link_moves() || self.fresh < 1.0
+    }
+
+    /// Moves the pages `dt` seconds on.
+    pub fn change(&mut self, dt: f32) {
+        let (open, full) = (self.open_page(), self.full());
         slide(&mut self.page, open, TURN, dt);
-        // The link box's edit is a window of its own: it waits until its page stands still.
-        if !self.turning() && self.tab == Tab::Song {
-            self.win.show_link(true);
-        }
+        slide(&mut self.filled, full, ARRIVE, dt);
+        slide(&mut self.fresh, 1.0, ARRIVE, dt);
+    }
+
+    /// The open tab, and the song in the song tab: another of either is another page.
+    pub fn shown(&self) -> (Tab, u64) {
+        (self.tab, self.song.as_ref().map_or(0, |s| s.request))
     }
 
     /// Moves the controls `dt` seconds on. Returns whether one of them looks different.
@@ -376,7 +415,7 @@ impl App {
         self.bar_fill.step(dt);
         let level = self.speaker_level();
         slide(&mut self.speaker, level, SPEAKER_STEP, dt);
-        self.turn(dt);
+        self.change(dt);
         moved
     }
 
@@ -393,7 +432,7 @@ impl App {
         self.lights.moving(self.lit())
             || self.bar_fill.moving()
             || self.speaker != self.speaker_level()
-            || self.turning()
+            || self.changing()
             || self.busy()
     }
 
@@ -426,9 +465,6 @@ impl App {
     /// Moves the rings and him `dt` seconds on, to the sound heard now.
     pub fn move_stage(&mut self, dt: f32) {
         let look = self.dragging_over;
-        // He glances at the page that slides in.
-        let side = 2.0 * self.open_page() - 1.0;
-        self.stage.glance = side * (std::f32::consts::PI * self.page).sin();
         if self.tab == Tab::Spotify {
             return self.move_live_stage(dt, look);
         }
@@ -660,9 +696,7 @@ impl App {
         }
         self.tab = tab;
         self.format_open = false;
-        if tab == Tab::Spotify {
-            self.win.show_link(false);
-        }
+        self.win.show_link(tab == Tab::Song);
         if tab == Tab::Spotify {
             if self.player.playing() {
                 self.player.pause();
@@ -868,6 +902,11 @@ impl App {
     /// A song is in: it plays at once (the owner's call, 2026-12-14).
     fn loaded(&mut self, loaded: Loaded, names: Names) {
         self.player.load(loaded.song);
+        if self.tab == Tab::Song {
+            self.fresh = 0.0;
+            let loads = self.status.as_ref().filter(|_| self.song.is_none());
+            self.last_ring = loads.map(|status| self.bar(status));
+        }
         let early = self.early_cover.take().filter(|early| early.0 == self.load_request);
         self.song = Some(Track {
             names,

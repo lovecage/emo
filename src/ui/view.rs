@@ -91,6 +91,8 @@ const HEADLINE_GAP: f32 = 26.0;
 const OPEN_GAP: f32 = 7.0;
 const EMPTY_BOTTOM: f32 = 224.0;
 const EMPTY_REACH: f32 = 14.0;
+/// How far the first song's controls come up as they fade in, and the words before them go up.
+const RISE: f32 = 40.0;
 /// The status line over the rings' lower edge.
 const PILL_PAD: (f32, f32) = (14.0, 9.0);
 const PILL_GAP: f32 = 10.0;
@@ -269,8 +271,8 @@ pub struct Frame {
     pub height: f32,
     /// Where the rings go, unscrolled.
     pub stage: Place,
-    /// The ring around him while something loads with no song in.
-    pub loading: Option<Bar>,
+    /// The ring around him while something loads with no song in, and its opacity.
+    pub loading: Option<(Bar, f32)>,
 }
 
 impl Frame {
@@ -300,14 +302,15 @@ pub fn build(app: &App, painter: &Painter, colors: &Colors, width: f32, height: 
         top: 0.0,
     };
     // The rows go from the window's bottom up, and the rings get what's left over them.
-    let rows = |tab: Tab| match tab {
+    let (song, spotify) = (b.song_height(), b.spotify_height() + STAGE_GAP);
+    let rows = match app.tab {
         Tab::Song if app.song.is_none() => EMPTY_BOTTOM,
-        Tab::Song => b.song_height(),
-        Tab::Spotify => b.spotify_height() + STAGE_GAP,
+        Tab::Song => song,
+        Tab::Spotify => spotify,
     };
-    let content = |tab: Tab| height.max(STAGE_TOP + STAGE_MIN + rows(tab));
-    let stage = |tab: Tab| {
-        let stage = Rect::new(0.0, STAGE_TOP, width, content(tab) - rows(tab) - STAGE_TOP);
+    let content = |rows: f32| height.max(STAGE_TOP + STAGE_MIN + rows);
+    let stage = |rows: f32| {
+        let stage = Rect::new(0.0, STAGE_TOP, width, content(rows) - rows - STAGE_TOP);
         Place {
             area: Rect::new(0.0, 0.0, width, stage.bottom() + STAGE_SINK),
             centre: (width / 2.0, stage.y + STAGE_MIDDLE * stage.h),
@@ -316,15 +319,22 @@ pub fn build(app: &App, painter: &Painter, colors: &Colors, width: f32, height: 
                 .clamp(STAGE_SCALE.0, STAGE_SCALE.1),
         }
     };
-    let (content, top) = (content(app.tab), stage(app.tab).area.bottom() - STAGE_SINK);
-    // While the pages slide, the rings glide from one tab's place to the other's.
-    let stage = stage(Tab::Song).towards(stage(Tab::Spotify), app.page());
-    b.top = top;
+    let content = content(rows);
+    b.top = content - rows;
+    // While one page takes another's place, the rings glide from their place on it to that on the
+    // other.
+    let stage = stage(EMPTY_BOTTOM)
+        .towards(stage(song), app.filled())
+        .towards(stage(spotify), app.page());
     b.header(app);
     let mut loading = None;
     match app.tab {
-        Tab::Song if app.song.is_none() => loading = b.empty(app, content),
-        Tab::Song => b.song(app, content),
+        Tab::Song if app.song.is_none() => loading = b.empty(app, content).map(|bar| (bar, 1.0)),
+        Tab::Song => {
+            b.song(app, content);
+            let left = 1.0 - app.filled();
+            loading = app.last_ring.filter(|_| left > 0.0).map(|bar| (bar, left));
+        }
         Tab::Spotify => b.spotify(app, content),
     }
     Frame {
@@ -335,16 +345,47 @@ pub fn build(app: &App, painter: &Painter, colors: &Colors, width: f32, height: 
     }
 }
 
-/// Where the two tabs' pages are while they slide, in a window `width` wide; `None` once the open
-/// tab's stands still.
-pub fn turn(app: &App, width: f32, scroll: f32) -> Option<Turn> {
-    let page = app.page();
-    // As far as the page is wide, so one never lies over the other.
-    let way = width.min(CONTENT_MAX + 2.0 * SIDE);
-    app.turning().then_some(Turn {
-        header: HEADER_MIDDLE + TABS_HEIGHT / 2.0 + FOCUS_GAP + FOCUS_RING - scroll,
-        song: (-page * way, 1.0 - page),
-        spotify: ((1.0 - page) * way, page),
+/// How one page takes another's place at this moment; `None` once the open one stands.
+pub fn turn(app: &App, frame: &Frame, width: f32, scroll: f32) -> Option<Turn> {
+    // The header is the same on every page.
+    let from = HEADER_MIDDLE + TABS_HEIGHT / 2.0 + FOCUS_GAP + FOCUS_RING - scroll;
+    if app.turning() {
+        let (side, open) = match app.tab {
+            Tab::Song => (-1.0, 1.0 - app.page()),
+            Tab::Spotify => (1.0, app.page()),
+        };
+        // As far as the page is wide, so one never lies over the other.
+        let way = side * width.min(CONTENT_MAX + 2.0 * SIDE);
+        return Some(Turn {
+            tabs: true,
+            from,
+            to: f32::INFINITY,
+            open: ((way * (1.0 - open), 0.0), open),
+            left: ((-way * open, 0.0), 1.0 - open),
+        });
+    }
+    let fresh = app.fresh();
+    if fresh >= 1.0 || app.tab != Tab::Song {
+        return None;
+    }
+    if app.filled() < 1.0 {
+        // The first song: the words are gone before the controls are there, so they never mix.
+        return Some(Turn {
+            tabs: false,
+            from,
+            to: f32::INFINITY,
+            open: ((0.0, RISE * (1.0 - fresh)), ((fresh - 0.3) / 0.7).max(0.0)),
+            left: ((0.0, -RISE * fresh), (1.0 - fresh / 0.4).max(0.0)),
+        });
+    }
+    // One song after another: only its names and its waveform are others.
+    let speed = frame.get(Id::Speed)?.rect.bottom() - CARD - scroll;
+    Some(Turn {
+        tabs: false,
+        from,
+        to: speed - TRANSPORT_GAP / 2.0,
+        open: ((0.0, 0.0), fresh),
+        left: ((0.0, 0.0), 1.0 - fresh),
     })
 }
 
@@ -963,7 +1004,8 @@ pub fn paint_middle(frame: &Frame, painter: &Painter, c: &Colors, pose: super::g
     let Place { centre, unit, .. } = frame.stage;
     let middle = (centre.0, centre.1 - scroll);
     super::guy::draw(painter, middle, GUY * unit, pose, (c.one, c.two), c.hair);
-    let Some(bar) = frame.loading else { return };
+    let Some((bar, opacity)) = frame.loading else { return };
+    let faded = |[red, green, blue, alpha]: Color| [red, green, blue, alpha * opacity];
     let arc = |from: f32, share: f32, paint: Paint| {
         let points: Vec<(f32, f32)> = (0..=(120.0 * share).ceil() as usize)
             .map(|i| {
@@ -975,8 +1017,8 @@ pub fn paint_middle(frame: &Frame, painter: &Painter, c: &Colors, pose: super::g
             .collect();
         painter.stroke(&points, false, paint, LOADING_WIDTH * unit);
     };
-    arc(0.0, 1.0, Paint::Solid(mix(c.background, c.one, 0.22)));
-    let bright = Paint::Corner(mix(c.one, super::paint::WHITE, 0.3), c.two);
+    arc(0.0, 1.0, Paint::Solid(faded(mix(c.background, c.one, 0.22))));
+    let bright = Paint::Corner(faded(mix(c.one, super::paint::WHITE, 0.3)), faded(c.two));
     match bar {
         Bar::Fill(share) if share > 0.0 => arc(0.0, share.min(1.0), bright),
         Bar::Fill(_) => {}

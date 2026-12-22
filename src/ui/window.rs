@@ -93,6 +93,8 @@ const WM_LINK_KEY: u32 = WM_APP + 2;
 /// With `EMO_E2E` set: blocks the window's thread for `wparam` milliseconds, as a held title-bar
 /// button does, so the test can check that the sound plays on (`hold`).
 pub const WM_E2E_HOLD: u32 = WM_APP + 9;
+/// Left of the window, wherever the link box would be.
+const OUTSIDE: f32 = -10_000.0;
 /// The link box's subclass id.
 const LINK_SUBCLASS: usize = 1;
 
@@ -315,6 +317,12 @@ impl Shell {
         let Some(link) = self.frame.get(Id::Link) else { return };
         let inner = view::link_text(link.rect.offset(-self.scroll));
         let s = self.scale();
+        // It can't slide or fade with its page, so it waits outside the window until the page stands.
+        let inner = if self.app.link_moves() {
+            Rect::new(OUTSIDE, inner.y, inner.w, inner.h)
+        } else {
+            inner
+        };
         let at = RECT {
             left: (inner.x * s).round() as i32,
             top: (inner.y * s).round() as i32,
@@ -381,9 +389,9 @@ impl Shell {
             self.ticking = go.then(Instant::now);
             self.ticker.turn(go);
         }
-        // No frames will slide the pages: the open tab's is just there.
-        if !go && self.app.turning() {
-            self.app.turn(f32::INFINITY);
+        // No frames will move the pages: the open one is just there.
+        if !go && self.app.changing() {
+            self.app.change(f32::INFINITY);
             self.relayout();
         }
         if seen {
@@ -555,8 +563,8 @@ impl Shell {
             app.started.elapsed().as_secs_f32()
         };
         let fitted = gpu.fit(&mut self.painter, size, self.dpi as f32).ok()?;
-        let turn = view::turn(app, view.0, scroll);
-        gpu.show_page(app.tab == Tab::Spotify, turn.is_some()).ok()?;
+        let turn = view::turn(app, frame, view.0, scroll);
+        gpu.show_page(app.shown(), turn.as_ref()).ok()?;
         if fitted || self.dirty {
             let now = Now {
                 app,

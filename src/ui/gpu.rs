@@ -34,6 +34,7 @@ use windows::Win32::Graphics::Dxgi::{
     DXGI_SWAP_EFFECT_DISCARD, DXGI_USAGE_RENDER_TARGET_OUTPUT,
 };
 
+use super::app::Tab;
 use super::paint::{Color, Painter, Rect};
 use super::stage::{Stage, ROWS};
 use crate::cover::Palette;
@@ -65,13 +66,19 @@ impl Place {
     }
 }
 
-/// The two tabs' pages on their way past each other: how far to the side each is, in DIPs, and its
-/// opacity. What's above `header` stands still.
+/// How far a page is from its place, to the right and down in DIPs, and its opacity.
+pub type Shift = ((f32, f32), f32);
+
+/// One page taking another's place.
 #[derive(Clone, Copy)]
 pub struct Turn {
-    pub header: f32,
-    pub song: (f32, f32),
-    pub spotify: (f32, f32),
+    /// Another tab opened; else another song came in.
+    pub tabs: bool,
+    /// The part of the window that changes, from its top to its bottom. The rest is the open page's.
+    pub from: f32,
+    pub to: f32,
+    pub open: Shift,
+    pub left: Shift,
 }
 
 /// The shaders' numbers, as `Stage` in stage.hlsl lays them out.
@@ -119,10 +126,10 @@ struct Surfaces {
     back_view: ID3D11RenderTargetView,
     back: ID2D1Bitmap1,
     controls: ID2D1Bitmap1,
-    /// Whether `controls` holds the spotify tab's page, and the other tab's as it last was, while the
-    /// pages slide.
-    spotify: bool,
-    other: Option<ID2D1Bitmap1>,
+    /// The page `controls` holds (`App::shown`).
+    shown: (Tab, u64),
+    /// The page before it as it last was, while they change, and whether that was another tab's.
+    left: Option<(ID2D1Bitmap1, bool)>,
 }
 
 /// A value a Windows call fills in, or an error where it left none.
@@ -325,8 +332,8 @@ impl Gpu {
                 back_view: made(back_view)?,
                 back,
                 controls,
-                spotify: false,
-                other: None,
+                shown: (Tab::Song, 0),
+                left: None,
             });
         }
         (self.size, self.dpi) = (size, dpi);
@@ -339,25 +346,33 @@ impl Gpu {
         unsafe { self.d2d.CreateBitmap(D2D_SIZE_U { width, height }, None, 0, &kind) }
     }
 
-    /// Takes the controls for one tab's page. The other's is kept as it last was while the pages
-    /// slide (`turning`).
-    pub fn show_page(&mut self, spotify: bool, turning: bool) -> windows::core::Result<()> {
+    /// Takes the controls for the page `shown`. The one before it is kept as it last was while `turn`
+    /// lasts.
+    pub fn show_page(&mut self, shown: (Tab, u64), turn: Option<&Turn>) -> windows::core::Result<()> {
         let Some(mut surfaces) = self.surfaces.take() else {
             return Ok(());
         };
-        if surfaces.spotify != spotify {
-            surfaces.spotify = spotify;
-            if turning {
-                let page = match surfaces.other.take() {
-                    Some(page) => page,
-                    None => self.layer(self.size, self.dpi)?,
+        let before = std::mem::replace(&mut surfaces.shown, shown);
+        surfaces.left = match (turn, surfaces.left.take()) {
+            (None, _) => None,
+            (Some(turn), left) => {
+                let new = if turn.tabs {
+                    before.0 != shown.0
+                } else {
+                    before.1 != shown.1
                 };
-                surfaces.other = Some(std::mem::replace(&mut surfaces.controls, page));
+                if new {
+                    let page = match left {
+                        Some((page, _)) => page,
+                        None => self.layer(self.size, self.dpi)?,
+                    };
+                    Some((std::mem::replace(&mut surfaces.controls, page), turn.tabs))
+                } else {
+                    // A song that came in while the tabs slid has no page before it to show.
+                    left.filter(|(_, tabs)| *tabs == turn.tabs)
+                }
             }
-        }
-        if !turning {
-            surfaces.other = None;
-        }
+        };
         self.surfaces = Some(surfaces);
         Ok(())
     }
@@ -373,8 +388,8 @@ impl Gpu {
     }
 
     /// Draws one whole frame and shows it. `middle` draws between the rings and the controls.
-    /// `None` for `rings` leaves the window's plain colour. `turn`: the tabs' pages are sliding. False
-    /// when the device was lost.
+    /// `None` for `rings` leaves the window's plain colour. `turn`: one page takes another's place.
+    /// False when the device was lost.
     pub fn frame(
         &mut self,
         painter: &mut Painter,
@@ -396,28 +411,28 @@ impl Gpu {
         middle(painter);
         let scale = self.dpi / 96.0;
         let (width, height) = (self.size.0 as f32 / scale, self.size.1 as f32 / scale);
-        // One part of a layer, from `top` to `bottom`, drawn `aside` in whole pixels.
-        let part = |layer: &ID2D1Bitmap1, top: f32, bottom: f32, (aside, opacity): (f32, f32)| {
-            let from = Rect::new(0.0, top, width, bottom - top).d2d();
-            let to = Rect::new((aside * scale).round() / scale, top, width, bottom - top).d2d();
+        let whole = |v: f32| (v * scale).round() / scale;
+        // One part of a page, from `top` to `bottom`, shifted by whole pixels.
+        let part = |page: &ID2D1Bitmap1, top: f32, bottom: f32, ((x, y), opacity): Shift| {
+            let from = Rect::new(0.0, top, width, bottom - top);
+            let to = Rect::new(whole(x), top + whole(y), from.w, from.h);
             let sharp = D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR;
-            unsafe { self.d2d.DrawBitmap(layer, Some(&to), opacity, sharp, Some(&from), None) };
+            unsafe {
+                self.d2d
+                    .DrawBitmap(page, Some(&to.d2d()), opacity, sharp, Some(&from.d2d()), None)
+            };
         };
-        match turn {
-            Some(turn) => {
-                let header = (turn.header * scale).round() / scale;
-                let (open, left) = if surfaces.spotify {
-                    (turn.spotify, turn.song)
-                } else {
-                    (turn.song, turn.spotify)
-                };
-                part(&surfaces.controls, 0.0, header, (0.0, 1.0));
-                part(&surfaces.controls, header, height, open);
-                if let Some(other) = &surfaces.other {
-                    part(other, header, height, left);
-                }
+        let controls = &surfaces.controls;
+        const STILL: Shift = ((0.0, 0.0), 1.0);
+        match turn.zip(surfaces.left.as_ref()) {
+            Some((turn, (left, _))) => {
+                let (from, to) = (whole(turn.from), whole(turn.to.min(height)));
+                part(controls, 0.0, from, STILL);
+                part(left, from, to, turn.left);
+                part(controls, from, to, turn.open);
+                part(controls, to, height, STILL);
             }
-            None => part(&surfaces.controls, 0.0, height, (0.0, 1.0)),
+            None => part(controls, 0.0, height, STILL),
         }
         painter.end() && unsafe { self.chain.Present(0, DXGI_PRESENT(0)) }.is_ok()
     }
