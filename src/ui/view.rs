@@ -626,7 +626,7 @@ impl Builder<'_> {
         let live = app.tab == Tab::Spotify;
         let line = Style::Title.line();
         // A title alone sits in the middle of the row.
-        let top = if subtitle.is_empty() && app.cover().is_some() {
+        let top = if subtitle.is_empty() {
             y + (NAMES - line) / 2.0
         } else {
             y
