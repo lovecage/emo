@@ -50,8 +50,16 @@ Measured on 2026-12-17 with next pressed through the media session, as a media k
 - After the change Spotify reports its position again once or twice within 0.2 s and once within about 2.5 s, then about every 4.5 s.
 - One session manager gives the same session object (`==`, same pointer) each time it lists the sessions; a second manager gives a different one.
 
+## Playing on another device
+
+Measured on 2026-12-23, watching for 12 s while a phone played and emo's spotify tab had been open:
+- The PC's media session reported Playing, with its position reported every 4.5 s and seeking allowed.
+- Spotify's volume-mixer session was inactive, and was gone from the list about when emo's process was ended.
+- Process-loopback capture still delivered frames, all of them zero.
+
 ## Not measured
 
+- How soon Spotify's volume-mixer session turns inactive after playback moves to another device, or after a pause.
 - Spotify Free's ads: whether seeking is allowed during them.
 - Whether Spotify's crossfade setting changes what a seek replays.
 - A splice heard by ear.

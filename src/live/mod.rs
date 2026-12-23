@@ -76,13 +76,16 @@ const REPORT_WAIT: Duration = Duration::from_secs(1);
 const PAUSE_TIMEOUT: Duration = Duration::from_secs(3);
 /// Spotify's position this far from where it should be means the user moved it, in seconds.
 const JUMP: f64 = 1.5;
+/// Spotify reported as playing with no sound session active on this PC for this long plays on another
+/// device. Longer than a session takes to start after a play.
+const AWAY_AFTER: Duration = Duration::from_secs(2);
 /// On leaving Spotify mode, emo moves Spotify back to what was heard when it held at least this much, in seconds.
 const GIVE_BACK_FROM: f64 = 0.5;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", tag = "kind")]
 pub enum Event {
-    /// Spotify isn't open.
+    /// Spotify isn't open, or plays on another device.
     Waiting,
     /// `playing`: whether the user has Spotify playing. emo's own pauses don't count.
     Song {
@@ -301,6 +304,10 @@ struct Worker {
     quiet_until: Instant,
     hold: Hold,
     user_paused: bool,
+    /// Spotify plays on another device, a phone say: emo leaves it alone until it sounds here.
+    away: bool,
+    /// Since when Spotify has been reported playing without sound on this PC.
+    soundless: Option<Instant>,
     playback: Playback,
     /// A play or pause emo pressed, which Windows may not report yet.
     expect: Option<(Playback, Instant)>,
@@ -356,6 +363,8 @@ impl Worker {
             quiet_until: Instant::now(),
             hold: Hold::Free,
             user_paused: false,
+            away: false,
+            soundless: None,
             playback: Playback::Other,
             expect: None,
             timeline: None,
@@ -381,12 +390,15 @@ impl Worker {
             self.read_sound();
             while let Ok(command) = commands.try_recv() {
                 match command {
+                    Command::Press(_) if self.away => {}
                     Command::Press(play) => self.press(play),
                     Command::ByEar => self.known.by_ear |= !self.slider_read,
                 }
             }
-            self.follow_spotify();
-            self.keep_lead();
+            if !self.away {
+                self.follow_spotify();
+                self.keep_lead();
+            }
             if due(&mut self.last_song, SONG_EVERY) | self.announced.take_song() {
                 let song = self.spotify.as_ref().and_then(Spotify::song);
                 self.read_song(song);
@@ -459,6 +471,7 @@ impl Worker {
         let event = match (&self.capture_error, &self.spotify, &self.heard) {
             (Some(text), _, _) => Event::Error { text: text.clone() },
             (None, None, _) => Event::Waiting,
+            _ if self.away => Event::Waiting,
             (None, Some(_), song) => {
                 let (title, artist) = song.clone().unwrap_or_default();
                 Event::Song {
@@ -477,15 +490,22 @@ impl Worker {
     /// Spotify's mixer sessions, its media session and the capture.
     fn scan(&mut self) {
         self.sessions = mixer::spotify_sessions();
-        if self.saved.hold_down(&self.sessions) {
-            self.quiet_until = Instant::now() + SETTLE;
+        let playback = self.spotify.as_ref().map(Spotify::playback);
+        self.follow_device(playback, self.sounds_here());
+        if self.away {
+            // Nothing to play over here, and Spotify's level is right for when it comes back.
+            self.saved.restore(&self.sessions);
+        } else {
+            if self.saved.hold_down(&self.sessions) {
+                self.quiet_until = Instant::now() + SETTLE;
+            }
+            self.spotify_level = self.sessions.first().map(|s| self.saved.level(&s.device));
         }
-        self.spotify_level = self.sessions.first().map(|s| self.saved.level(&s.device));
         let found = self.media.find();
         if found.as_ref() != self.spotify.as_ref().map(Spotify::session) {
             self.spotify = found.map(|session| Spotify::watch(session, &self.announced));
         }
-        let pid = self.sessions.first().map(|s| s.pid);
+        let pid = self.sessions.first().filter(|_| !self.away).map(|s| s.pid);
         if self.capture.as_ref().map(|c| c.pid) != pid {
             self.capture = None;
             if let Some(pid) = pid {
@@ -497,6 +517,39 @@ impl Worker {
                     }
                     Err(text) => self.capture_error = Some(text),
                 }
+            }
+        }
+    }
+
+    /// Whether Spotify has sound going to this PC now.
+    fn sounds_here(&self) -> bool {
+        self.sessions.first().is_some_and(mixer::Session::active)
+    }
+
+    /// Sees Spotify move to another device and back. Its media session shows and controls whatever
+    /// device plays, so only the sound tells: `playback` is what the session reports (`None` with
+    /// Spotify closed), `sounds` whether Spotify has sound going to this PC.
+    fn follow_device(&mut self, playback: Option<Playback>, sounds: bool) {
+        if playback != Some(Playback::Playing) || sounds {
+            self.soundless = None;
+        }
+        if self.away {
+            if sounds || playback.is_none() {
+                self.away = false;
+                self.playback = playback.unwrap_or(Playback::Other);
+                self.hear_now();
+            }
+        } else if playback == Some(Playback::Playing) && !sounds {
+            let since = *self.soundless.get_or_insert_with(Instant::now);
+            if since.elapsed() >= AWAY_AFTER {
+                self.away = true;
+                self.stream.lock().unwrap().clear();
+                self.hold = Hold::Free;
+                self.user_paused = false;
+                self.expect = None;
+                self.timeline = None;
+                self.capture_error = None;
+                self.report();
             }
         }
     }
@@ -728,6 +781,8 @@ impl Worker {
                     self.user_paused = false;
                     self.report();
                 }
+                // Played after a pause emo didn't see begin, such as one from before the tab opened.
+                (Playback::Playing, Hold::Free) => self.report(),
                 _ => {}
             }
         }
@@ -854,7 +909,8 @@ impl Worker {
         let lead = self.lead();
         match self.hold {
             Hold::Free if !self.user_paused && self.playback == Playback::Playing && lead >= LIVE_LEAD_MAX => {
-                if !self.stream.lock().unwrap().is_flowing() {
+                // Silence is captured while Spotify plays on another device, and a pause would reach it.
+                if !self.sounds_here() || !self.stream.lock().unwrap().is_flowing() {
                     return;
                 }
                 let Some(timeline) = spotify.timeline(true, self.resumed_at) else {
@@ -898,9 +954,9 @@ impl Worker {
     fn give_back(mut self) {
         self.capture = None;
         let lead = self.lead();
-        if let Some(spotify) = &self.spotify {
+        if let Some(spotify) = self.spotify.as_ref().filter(|_| !self.away) {
             match self.hold {
-                Hold::Free if self.playback == Playback::Playing && lead > GIVE_BACK_FROM => {
+                Hold::Free if self.playback == Playback::Playing && self.sounds_here() && lead > GIVE_BACK_FROM => {
                     if let Some(timeline) = spotify.timeline(true, self.resumed_at) {
                         if timeline.position >= lead {
                             spotify.seek(timeline.position - lead);
@@ -1055,6 +1111,48 @@ mod tests {
         worker.follow_slider(Some(0.2));
         assert_close(heard(&worker, 0.2), before);
         assert!(!worker.known.by_ear);
+    }
+
+    #[test]
+    fn spotify_on_another_device_is_left_alone_until_it_sounds_here() {
+        let mut worker = worker();
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        worker.events = Box::new({
+            let sent = sent.clone();
+            move |event| sent.lock().unwrap().push(event)
+        });
+        worker.playback = Playback::Playing;
+        capture(&worker, 5.0);
+        // The phone takes over: still reported as playing, with no sound here.
+        worker.follow_device(Some(Playback::Playing), false);
+        assert!(!worker.away, "a session may take a moment to start");
+        worker.soundless = Some(Instant::now() - AWAY_AFTER);
+        worker.follow_device(Some(Playback::Playing), false);
+        assert!(worker.away);
+        assert_eq!(worker.lead(), 0.0);
+        assert_eq!(sent.lock().unwrap().last(), Some(&Event::Waiting));
+        // A pause and a play on the phone change nothing.
+        worker.follow_device(Some(Playback::Paused), false);
+        worker.follow_device(Some(Playback::Playing), false);
+        assert!(worker.away);
+        // Spotify plays here again.
+        worker.follow_device(Some(Playback::Playing), true);
+        assert!(!worker.away);
+        assert!(worker.playing());
+    }
+
+    #[test]
+    fn a_pause_or_a_short_gap_on_this_pc_isnt_another_device() {
+        let mut worker = worker();
+        worker.soundless = Some(Instant::now() - AWAY_AFTER);
+        // Paused, Spotify has no sound going either.
+        worker.follow_device(Some(Playback::Paused), false);
+        worker.follow_device(Some(Playback::Playing), false);
+        assert!(!worker.away);
+        worker.soundless = Some(Instant::now() - AWAY_AFTER);
+        worker.follow_device(Some(Playback::Playing), true);
+        worker.follow_device(Some(Playback::Playing), false);
+        assert!(!worker.away);
     }
 
     #[test]

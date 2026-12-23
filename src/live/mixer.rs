@@ -13,8 +13,8 @@ use std::time::Duration;
 use windows::core::{Interface, PWSTR};
 use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::Media::Audio::{
-    eRender, AudioSessionStateActive, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator,
-    ISimpleAudioVolume, MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
+    eRender, AudioSessionStateActive, IAudioSessionControl, IAudioSessionControl2, IAudioSessionManager2,
+    IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
 };
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED};
 use windows::Win32::System::Threading::{
@@ -42,12 +42,17 @@ pub static LIVE_RUNNING: AtomicBool = AtomicBool::new(false);
 /// One of Spotify's volume-mixer sessions.
 pub struct Session {
     pub device: String,
-    pub active: bool,
     pub pid: u32,
+    control: IAudioSessionControl,
     pub volume: ISimpleAudioVolume,
 }
 
 impl Session {
+    /// Whether Spotify has sound going to this PC through it now.
+    pub fn active(&self) -> bool {
+        unsafe { self.control.GetState() }.is_ok_and(|state| state == AudioSessionStateActive)
+    }
+
     pub fn level(&self) -> Option<f32> {
         unsafe { self.volume.GetMasterVolume() }.ok()
     }
@@ -65,7 +70,7 @@ pub fn com() {
 /// Spotify's sessions on every active output device, the one playing first.
 pub fn spotify_sessions() -> Vec<Session> {
     let mut found = sessions().unwrap_or_default();
-    found.sort_by_key(|s| !s.active);
+    found.sort_by_cached_key(|s| !s.active());
     found
 }
 
@@ -91,9 +96,9 @@ fn sessions() -> windows::core::Result<Vec<Session>> {
                 }
                 found.push(Session {
                     device: name.clone(),
-                    active: control.GetState().is_ok_and(|state| state == AudioSessionStateActive),
                     pid,
                     volume: control.cast()?,
+                    control,
                 });
             }
         }

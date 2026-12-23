@@ -148,7 +148,7 @@ pub struct Status {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum LiveView {
-    /// Spotify isn't playing anything emo can see.
+    /// Spotify isn't open, or plays on another device.
     Waiting,
     Song {
         title: String,
