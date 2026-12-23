@@ -781,6 +781,49 @@ fn retab(emo: &mut Emo, args: &[String], checks: &mut Checks) -> Result {
     Ok(())
 }
 
+/// Spotify playing on another device, a phone say: the spotify tab at its slowest for `seconds`, then
+/// left. emo must show it waits, and never pause or move Spotify. It presses nothing in Spotify, so
+/// one that isn't playing elsewhere is refused.
+fn away(emo: &mut Emo, args: &[String], checks: &mut Checks) -> Result {
+    let seconds: u64 = args.first().and_then(|s| s.parse().ok()).unwrap_or(40);
+    let session = spotify_session()?;
+    if !session_playing(&session) {
+        return Err("spotify isn't playing".into());
+    }
+    emo.select("tab-spotify")?;
+    emo.set("live-speed", 0.5)?;
+    if wait(|| emo.shown("live-waiting").then_some(())).is_none() {
+        return Err("emo plays spotify: it isn't on another device".into());
+    }
+    let title = session_title(&session);
+    let spot = |session: &MediaSession| {
+        session_report(session).map_or(0.0, |(position, reported)| {
+            position + (now_utc() - reported) as f64 / 1e7
+        })
+    };
+    let (first, started) = (spot(&session), Instant::now());
+    let (mut paused, mut hidden, mut off) = (0, 0, 0.0f64);
+    let mut watch = |seconds: u64| {
+        for _ in 0..seconds * 10 {
+            std::thread::sleep(Duration::from_millis(100));
+            paused += !session_playing(&session) as u32;
+            if session_title(&session) == title {
+                off = off.max((spot(&session) - first - started.elapsed().as_secs_f64()).abs());
+            }
+        }
+    };
+    for _ in 0..seconds {
+        watch(1);
+        hidden += !emo.shown("live-waiting") as u32;
+    }
+    emo.select("tab-song")?;
+    watch(3);
+    checks.check(paused == 0, &format!("spotify never paused: {paused} of the readings"));
+    checks.check(off < 1.0, &format!("spotify never moved: at most {off:.2} s off"));
+    checks.check(hidden == 0, &format!("emo waited throughout: {hidden} s it didn't"));
+    Ok(())
+}
+
 /// Spotify's media session, the one a keyboard's media keys reach.
 fn spotify_session() -> Result<MediaSession> {
     let manager = MediaManager::RequestAsync()
@@ -2006,7 +2049,7 @@ fn main() {
     }
     let Some(scenario) = args.first().cloned() else {
         eprintln!(
-            "scenarios: formats, play, link, render, live, retab, hold, slider, drag, skip, seekback, cpu, tree, pose, setup"
+            "scenarios: formats, play, link, render, live, retab, away, hold, slider, drag, skip, seekback, cpu, tree, pose, setup"
         );
         std::process::exit(2);
     };
@@ -2035,6 +2078,7 @@ fn main() {
             "slider" => slider(&mut emo, &mut checks),
             "drag" => drag(&mut emo, &mut checks),
             "retab" => retab(&mut emo, rest, &mut checks),
+            "away" => away(&mut emo, rest, &mut checks),
             "skip" => skip(&mut emo, rest, &mut checks),
             "seekback" => seekback(&mut emo, rest, &mut checks),
             "cpu" => cpu(&mut emo, rest),
