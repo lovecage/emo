@@ -17,6 +17,11 @@ const HOP: usize = 512;
 /// double its tempo.
 const SLOWEST: f32 = 55.0;
 const FASTEST: f32 = 110.0;
+/// Paces tried from one step to the next. A beat rarely lasts whole steps: in those alone, the right
+/// pace is up to two steps off four beats on, and one and a half beats can fit better.
+const FINER: usize = 4;
+/// What each start gives the steps around it while the pace is sought.
+const SPREAD: [f32; 5] = [0.33, 0.67, 1.0, 0.67, 0.33];
 /// How strongly the path holds to the pace.
 const TIGHTNESS: f32 = 400.0;
 /// How well the pace must repeat, 0 to 1, for a song to have a beat at all.
@@ -79,7 +84,7 @@ struct Track {
     /// The beats, as steps into the onsets.
     beats: Vec<usize>,
     /// Steps from one beat to the next.
-    pace: usize,
+    pace: f32,
 }
 
 /// The beats in `onsets`, `rate` of them a second. `None` when nothing repeats clearly.
@@ -102,33 +107,49 @@ fn track(onsets: &[f32], rate: f32) -> Option<Track> {
     }
     on.iter_mut().for_each(|v| *v /= power.sqrt());
 
-    // The pace: how alike the song is to itself one, two, three and four beats on.
+    // The pace: how alike the song is to itself one, two, three and four beats on. Each start is
+    // spread over the steps around it, as a beat falls between two.
+    let mut soft = vec![0f32; on.len()];
+    for (i, start) in on.iter().enumerate() {
+        for (near, share) in soft[i.saturating_sub(2)..]
+            .iter_mut()
+            .zip(&SPREAD[2usize.saturating_sub(i)..])
+        {
+            *near += start * share;
+        }
+    }
+    let power = soft.iter().map(|v| v * v).sum::<f32>() / soft.len() as f32;
+    soft.iter_mut().for_each(|v| *v /= power.sqrt());
     let alike = |lag: usize| -> f32 {
-        let count = on.len().saturating_sub(lag);
-        (0..count).map(|i| on[i] * on[i + lag]).sum::<f32>() / count.max(1) as f32
+        let pairs = soft.iter().zip(&soft[lag..]);
+        pairs.map(|(a, b)| a * b).sum::<f32>() / (soft.len() - lag) as f32
     };
     let (shortest, longest) = ((rate * 60.0 / FASTEST) as usize, (rate * 60.0 / SLOWEST) as usize);
-    let (pace, strength) = (shortest.max(2)..=longest)
-        .map(|lag| {
-            let turns = (1..=4).filter(|m| lag * m < on.len());
-            let (sum, count) = turns.fold((0.0, 0), |(sum, count), m| (sum + alike(lag * m), count + 1));
-            (lag, sum / count.max(1) as f32)
+    let (pace, strength) = (shortest.max(2) * FINER..=longest * FINER)
+        .map(|quarters| {
+            let pace = quarters as f32 / FINER as f32;
+            let lags = (1..=4).map(|beats| (pace * beats as f32).round() as usize);
+            let (sum, count) = lags
+                .filter(|lag| *lag < soft.len())
+                .fold((0.0, 0), |(sum, count), lag| (sum + alike(lag), count + 1));
+            (pace, sum / count.max(1) as f32)
         })
         .max_by(|a, b| a.1.total_cmp(&b.1))?;
     // Even noise is a little like itself: the mean of the onsets, squared.
-    let mean = on.iter().sum::<f32>() / on.len() as f32;
+    let mean = soft.iter().sum::<f32>() / soft.len() as f32;
     if strength - mean * mean < CLEAR * (1.0 - mean * mean) {
         return None;
     }
 
     let mut best = on.clone();
     let mut from = vec![usize::MAX; on.len()];
-    let costs: Vec<f32> = (0..=2 * pace)
-        .map(|back| TIGHTNESS * (back.max(1) as f32 / pace as f32).ln().powi(2))
+    let (nearest, furthest) = ((pace / 2.0) as usize, (pace * 2.0) as usize);
+    let costs: Vec<f32> = (0..=furthest)
+        .map(|back| TIGHTNESS * (back.max(1) as f32 / pace).ln().powi(2))
         .collect();
-    for i in pace / 2..on.len() {
+    for i in nearest..on.len() {
         let mut top = 0.0;
-        for back in (pace / 2).max(1)..=(2 * pace).min(i) {
+        for back in nearest.max(1)..=furthest.min(i) {
             let score = best[i - back] - costs[back];
             if score > top {
                 top = score;
@@ -137,7 +158,7 @@ fn track(onsets: &[f32], rate: f32) -> Option<Track> {
         }
         best[i] += top;
     }
-    let end = (on.len().saturating_sub(pace)..on.len()).max_by(|a, b| best[*a].total_cmp(&best[*b]))?;
+    let end = (on.len().saturating_sub(pace.ceil() as usize)..on.len()).max_by(|a, b| best[*a].total_cmp(&best[*b]))?;
     let mut beats = vec![end];
     while from[*beats.last().unwrap()] != usize::MAX {
         beats.push(from[*beats.last().unwrap()]);
@@ -233,7 +254,7 @@ impl Listener {
             let first = self.at - (self.values.len() * HOP) as i64;
             self.beat = track(self.values.make_contiguous(), steps).map(|found| {
                 let last = first + (found.beats[found.beats.len() - 1] * HOP + SIZE / 2) as i64;
-                (last as f64, (found.pace * HOP) as f64)
+                (last as f64, found.pace as f64 * HOP as f64)
             });
             // The nod glides from where it was to the new guess.
             self.slip = before.map_or(0.0, |before| {
@@ -297,7 +318,8 @@ mod tests {
 
     #[test]
     fn finds_a_drums_beats() {
-        for (bpm, start) in [(76.0, 0.3), (97.0, 0.1)] {
+        // At 90 and 109 a beat lasts about half a step more than whole ones.
+        for (bpm, start) in [(76.0, 0.3), (90.0, 0.5), (97.0, 0.1), (109.0, 0.5)] {
             let beats = of_song(&drums(bpm, start, 20));
             let expected = 20.0 * bpm / 60.0;
             assert!((beats.len() as f64 - expected).abs() <= 2.0, "{bpm}: {}", beats.len());
@@ -332,31 +354,32 @@ mod tests {
 
     #[test]
     fn follows_a_beat_as_it_plays() {
-        let (bpm, start) = (84.0, 0.25);
-        let song = drums(bpm, start, 16);
-        let sound = song.channel(0);
-        let frame = |i: i64| [*sound.get(i as usize).unwrap_or(&0.0); 2];
-        let mut listener = Listener::default();
-        let mut heard = 0;
-        for i in 0..15 * 60 {
-            let at = i as f64 / 60.0;
-            let beat = listener.listen(frame, at * RATE as f64, RATE as f32, 1.0 / 60.0);
-            if at < 2.0 {
-                assert_eq!(beat, Beat::Outside);
+        for (bpm, start) in [(84.0, 0.25), (90.0, 0.5), (109.0, 0.5)] {
+            let song = drums(bpm, start, 16);
+            let sound = song.channel(0);
+            let frame = |i: i64| [*sound.get(i as usize).unwrap_or(&0.0); 2];
+            let mut listener = Listener::default();
+            let mut heard = 0;
+            for i in 0..15 * 60 {
+                let at = i as f64 / 60.0;
+                let beat = listener.listen(frame, at * RATE as f64, RATE as f32, 1.0 / 60.0);
+                if at < 2.0 {
+                    assert_eq!(beat, Beat::Outside);
+                }
+                // Settled: within 60 ms of the drum.
+                if at > 8.0 {
+                    let truth = ((at - start) * bpm / 60.0).rem_euclid(1.0);
+                    let Beat::At(phase) = beat else {
+                        panic!("no beat at {at}")
+                    };
+                    let off = phase as f64 - truth;
+                    assert!((off - off.round()).abs() * 60.0 / bpm < 0.06, "at {at}: {off}");
+                    heard += 1;
+                }
             }
-            // Settled: within 60 ms of the drum.
-            if at > 8.0 {
-                let truth = ((at - start) * bpm / 60.0).rem_euclid(1.0);
-                let Beat::At(phase) = beat else {
-                    panic!("no beat at {at}")
-                };
-                let off = phase as f64 - truth;
-                assert!((off - off.round()).abs() * 60.0 / bpm < 0.06, "at {at}: {off}");
-                heard += 1;
-            }
+            assert!(heard > 400);
+            // A jump back starts it over.
+            assert_eq!(listener.listen(frame, 100.0, RATE as f32, 1.0 / 60.0), Beat::Outside);
         }
-        assert!(heard > 400);
-        // A jump back starts it over.
-        assert_eq!(listener.listen(frame, 100.0, RATE as f32, 1.0 / 60.0), Beat::Outside);
     }
 }
