@@ -6,7 +6,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::Graphics::Dwm::DwmFlush;
+use windows::Win32::Graphics::Dwm::{DwmFlush, DwmGetCompositionTimingInfo, DWM_TIMING_INFO};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
 pub const WM_FRAME: u32 = WM_APP + 3;
@@ -16,6 +16,9 @@ const LEAST: Duration = Duration::from_millis(12);
 /// Windows' wait returned at once, as it does with no screen to wait for: this wait takes its place.
 const TOO_SOON: Duration = Duration::from_millis(1);
 const INSTEAD: Duration = Duration::from_millis(16);
+/// The screen's refreshes until a frame is seen: Windows puts it on its picture at the next one, and
+/// that picture is on the screen at the one after.
+const SEEN_AFTER: f64 = 2.0;
 
 /// A message is on its way or being handled.
 static WAITING: AtomicBool = AtomicBool::new(false);
@@ -58,6 +61,19 @@ impl Ticker {
         *self.0.on.lock().unwrap() = on;
         self.0.turned.notify_one();
     }
+}
+
+/// Seconds until a frame drawn now is seen; 0 when Windows doesn't tell the screen's rate.
+pub fn seen_in() -> f64 {
+    let mut info = DWM_TIMING_INFO {
+        cbSize: size_of::<DWM_TIMING_INFO>() as u32,
+        ..Default::default()
+    };
+    if unsafe { DwmGetCompositionTimingInfo(HWND::default(), &mut info) }.is_err() {
+        return 0.0;
+    }
+    let rate = info.rateRefresh;
+    SEEN_AFTER * rate.uiDenominator as f64 / rate.uiNumerator.max(1) as f64
 }
 
 /// The window is done with its `WM_FRAME`.

@@ -9,6 +9,7 @@ use std::thread::JoinHandle;
 use std::time::Instant;
 
 use super::stage::{slide, smooth, Clock, Sound, Stage};
+use super::ticker;
 use super::view::{Bar, Id};
 use super::window::{Notifier, Win};
 use crate::cover::{Cover, Palette};
@@ -480,7 +481,12 @@ impl App {
         self.stage.moving() || self.sounding() || self.controls_moving()
     }
 
-    /// Moves the rings and him `dt` seconds on, to the sound heard now.
+    /// Seconds the player's position is ahead of the sound heard when a frame drawn now is seen.
+    fn ahead(&self) -> f64 {
+        self.player.delay() - ticker::seen_in()
+    }
+
+    /// Moves the rings and him `dt` seconds on, to the sound heard when the frame is seen.
     pub fn move_stage(&mut self, dt: f32) {
         let look = self.dragging_over;
         if self.tab == Tab::Spotify {
@@ -497,7 +503,8 @@ impl App {
             return self.stage.step(dt, None, self.reverb as f32, idle, look);
         };
         let (rate, speed) = (song.rate as f64, self.player.speed());
-        let at = self.clock.follow(self.player.position() * rate, rate * speed, dt);
+        let position = self.player.position() - self.ahead() * speed;
+        let at = self.clock.follow(position * rate, rate * speed, dt);
         let (left, right) = (song.channel(0), song.channel(1));
         let frame = |i: i64| match usize::try_from(i) {
             Ok(i) if i < left.len() => [left[i], right[i]],
@@ -530,7 +537,7 @@ impl App {
             return self.stage.step(dt, None, reverb, idle, look);
         }
         let rate = ring.rate as f64 * self.live_speed;
-        let at = self.clock.follow(played, rate, dt);
+        let at = self.clock.follow(played - self.ahead() * rate, rate, dt);
         let lift = self.lift.follow(|i| ring.frame(i), at as i64, dt);
         let frame = |i: i64| ring.frame(i).map(|v| v * lift);
         let sound = Sound {

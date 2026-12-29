@@ -46,10 +46,10 @@ const BLINK_EVERY: (f32, f32) = (2.5, 6.5);
 /// Nothing on screen has changed for this long: there's nothing more to draw.
 const CALM: f32 = 0.2;
 
-/// The sound being heard.
+/// The sound heard when the frame is seen.
 pub struct Sound<'a> {
     pub frame: &'a dyn Fn(i64) -> [f32; 2],
-    /// The frame heard now.
+    /// The frame heard then.
     pub at: f64,
     /// Frames heard a second: the sound's rate times its speed.
     pub rate: f32,

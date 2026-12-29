@@ -15,9 +15,10 @@ use std::time::{Duration, Instant};
 use windows::core::{implement, w, PCWSTR};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, PROPERTYKEY};
 use windows::Win32::Media::Audio::{
-    eConsole, eRender, EDataFlow, ERole, IAudioClient, IAudioRenderClient, IMMDeviceEnumerator, IMMNotificationClient,
-    IMMNotificationClient_Impl, MMDeviceEnumerator, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
-    AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, DEVICE_STATE, WAVEFORMATEX,
+    eConsole, eRender, EDataFlow, ERole, IAudioClient, IAudioClock, IAudioRenderClient, IMMDeviceEnumerator,
+    IMMNotificationClient, IMMNotificationClient_Impl, MMDeviceEnumerator, AUDCLNT_SHAREMODE_SHARED,
+    AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
+    DEVICE_STATE, WAVEFORMATEX,
 };
 use windows::Win32::Media::Multimedia::WAVE_FORMAT_IEEE_FLOAT;
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED};
@@ -72,6 +73,8 @@ enum Command {
 struct Shared {
     /// Song seconds, as f64 bits.
     position: AtomicU64,
+    /// Seconds until the sound at that position is heard, as f64 bits.
+    delay: AtomicU64,
     playing: AtomicBool,
     /// The last command taken.
     applied: AtomicU64,
@@ -184,6 +187,12 @@ impl Player {
         } else {
             self.expected.0
         }
+    }
+
+    /// Seconds until the sound rendered last is heard: `position`, and the spotify tab's
+    /// `Ring::played`, are this far ahead of the speakers.
+    pub fn delay(&self) -> f64 {
+        f64::from_bits(self.shared.delay.load(Ordering::Acquire))
     }
 
     /// Makes `song` the current song, stopped at its start.
@@ -316,6 +325,8 @@ struct Engine {
     commands: Receiver<(u64, Command)>,
     shared: Arc<Shared>,
     rate: u32,
+    /// Seconds of rendered sound the device hasn't played yet.
+    waiting: f64,
     song: Option<Arc<Song>>,
     /// In the song's own frames.
     position: f64,
@@ -355,6 +366,7 @@ impl Engine {
             commands,
             shared,
             rate: 0,
+            waiting: 0.0,
             song: None,
             position: 0.0,
             playing: false,
@@ -465,6 +477,8 @@ impl Engine {
     fn publish(&self) {
         let seconds = self.song.as_ref().map_or(0.0, |s| self.position / s.rate as f64);
         self.shared.position.store(seconds.to_bits(), Ordering::Release);
+        let delay = self.waiting + self.limiter.latency() as f64 / self.rate as f64;
+        self.shared.delay.store(delay.to_bits(), Ordering::Release);
         self.shared.playing.store(self.playing, Ordering::Release);
     }
 
@@ -613,6 +627,7 @@ impl IMMNotificationClient_Impl for DeviceWatch_Impl {
 struct Output {
     client: IAudioClient,
     render: IAudioRenderClient,
+    clock: IAudioClock,
     event: HANDLE,
     rate: u32,
     frames: u32,
@@ -646,21 +661,15 @@ impl Output {
                 &format,
                 None,
             )?;
-            let event = CreateEventW(None, false, false, None)?;
             let output = Output {
-                render: match client.GetService::<IAudioRenderClient>() {
-                    Ok(render) => render,
-                    Err(e) => {
-                        let _ = CloseHandle(event);
-                        return Err(e);
-                    }
-                },
+                render: client.GetService()?,
+                clock: client.GetService()?,
                 frames: client.GetBufferSize()?,
+                event: CreateEventW(None, false, false, None)?,
                 client,
-                event,
                 rate,
             };
-            output.client.SetEventHandle(event)?;
+            output.client.SetEventHandle(output.event)?;
             Ok(output)
         }
     }
@@ -678,6 +687,17 @@ impl Output {
             std::ptr::copy_nonoverlapping(scratch.as_ptr(), data as *mut f32, room * 2);
             self.render.ReleaseBuffer(room as u32, 0)?;
             Ok(room)
+        }
+    }
+
+    /// Seconds until the last of the `written` frames is heard, by the device's own clock: what
+    /// waits in the buffer, in Windows' mixer and in the device.
+    fn waiting(&self, written: usize) -> windows::core::Result<f64> {
+        unsafe {
+            let mut heard = 0;
+            self.clock.GetPosition(&mut heard, None)?;
+            let heard = heard as f64 / self.clock.GetFrequency()? as f64;
+            Ok((written as f64 / self.rate as f64 - heard).max(0.0))
         }
     }
 }
@@ -729,6 +749,8 @@ fn run(mut engine: Engine, wake: Arc<Event>) {
 /// Plays into `output` until the device changes or goes, or the player quits.
 fn play(engine: &mut Engine, output: &Output, wake: &Event, changed: &AtomicBool, scratch: &mut Vec<f32>) -> Next {
     let mut running = false;
+    // Frames since the stream started, as its clock counts them.
+    let mut written = 0;
     let mut idle_since: Option<Instant> = None;
     loop {
         unsafe {
@@ -753,11 +775,15 @@ fn play(engine: &mut Engine, output: &Output, wake: &Event, changed: &AtomicBool
                 }
             }
             running = true;
+            written = 0;
         }
         if running {
-            if output.fill(engine, scratch).is_err() {
+            let Ok(frames) = output.fill(engine, scratch) else {
                 return Next::Reopen;
-            }
+            };
+            written += frames;
+            // A clock that doesn't answer stops no sound: the delay stays as it was.
+            engine.waiting = output.waiting(written).unwrap_or(engine.waiting);
             // Stopped after a while of silence, so the device can sleep.
             if engine.busy() {
                 idle_since = None;
@@ -776,6 +802,7 @@ fn play(engine: &mut Engine, output: &Output, wake: &Event, changed: &AtomicBool
 fn no_device(engine: &mut Engine, wake: &Event, scratch: &mut Vec<f32>, retry: Option<Duration>) -> Next {
     let started = Instant::now();
     let mut last = Instant::now();
+    engine.waiting = 0.0;
     loop {
         unsafe { WaitForSingleObject(wake.0, NO_DEVICE_TICK.as_millis() as u32) };
         if !engine.take_commands() {
@@ -849,6 +876,18 @@ mod tests {
         assert!((engine.position / 44100.0 - 0.08).abs() < 1e-9);
     }
 
+    #[test]
+    fn tells_how_late_its_sound_is_heard() {
+        let (commands, mut engine) = engine();
+        commands.send((1, Command::Load(song(48000, 48000)))).unwrap();
+        engine.waiting = 0.065;
+        engine.take_commands();
+        // What the device still holds, and what the limiter does.
+        let delay = f64::from_bits(engine.shared.delay.load(Ordering::Relaxed));
+        let limiter = engine.limiter.latency() as f64 / FALLBACK_RATE as f64;
+        assert!(limiter > 0.0 && (delay - 0.065 - limiter).abs() < 1e-9, "{delay}");
+    }
+
     /// The real audio thread on the default output device, at volume 0 so nothing is heard:
     /// `cargo test plays_on_the_device -- --ignored`.
     #[test]
@@ -863,6 +902,9 @@ mod tests {
         std::thread::sleep(Duration::from_millis(1000));
         let position = player.position();
         assert!((position - 1.0).abs() < 0.1, "{position}");
+        // At least the buffer it keeps full.
+        let delay = player.delay();
+        assert!(delay > BUFFER_DURATION as f64 / 1e7 && delay < 0.5, "{delay}");
         player.set_speed(0.5);
         std::thread::sleep(Duration::from_millis(1000));
         let slowed = player.position() - position;

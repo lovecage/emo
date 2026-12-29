@@ -45,7 +45,7 @@ emo draws its own window from Rust (`src/ui/`) with what Windows has: Direct3D 1
 
 ## The guy
 
-- He nods by tilting his head down from the neck, lowest on the beat (`sound::beats`, `docs/sound.md`). His face lies on the front of a ball, so a tilt moves and squeezes it as on a real head. The bass boost makes him nod further.
+- He nods by tilting his head down from the neck, lowest on the beat as it's heard (`sound::beats`, `docs/sound.md`, *What the window sees*). His face lies on the front of a ball, so a tilt moves and squeezes it as on a real head. The bass boost makes him nod further.
 - To a song with no clear beat he sways slowly. A silent stretch leaves him still.
 - He listens with his eye closed. When the sound stops he opens it, and blinks now and then.
 - He looks up while something is dragged over the window, and shakes his head once when a song can't be opened.
